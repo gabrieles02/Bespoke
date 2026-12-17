@@ -27,7 +27,7 @@ enum FunctionRowKey: String, CaseIterable, Identifiable, Sendable {
     }
 
     /// Carbon key the special usage is remapped to, so a hotkey can register.
-    /// F18 is TinyCast's Caps Lock hyperkey alias — F17 stays clear of it.
+    /// F17, F19, and F20 stay clear of F18 (commonly used as a Caps Lock hyperkey alias).
     var aliasKeyCode: Int {
         switch self {
         case .spotlight: Int(kVK_F19)

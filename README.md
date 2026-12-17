@@ -60,4 +60,4 @@ Run the logic test suite with:
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+GNU General Public License v3.0 (GPL-3.0). See [LICENSE](LICENSE).

@@ -43,8 +43,8 @@ final class FeatureGuideSheetController {
     private let slideBodyLabel = NSTextField(wrappingLabelWithString: "")
     private let dotsStack = NSStackView()
     private var dotViews: [NSView] = []
-    private var backButton: SubtlePillButton!
-    private var nextButton: SubtlePillButton!
+    private var backButton: SubtlePillButton?
+    private var nextButton: SubtlePillButton?
 
     init(section: SettingsSection, onDismiss: @escaping () -> Void) {
         self.section = section
@@ -54,8 +54,9 @@ final class FeatureGuideSheetController {
 
     func present(over window: NSWindow) {
         self.hostWindow = window
+        let sheetHeight: CGFloat = slides.count > 1 ? 398 : 344
         let sheet = KeyableSheetWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 472, height: 398),
+            contentRect: NSRect(x: 0, y: 0, width: 472, height: sheetHeight),
             styleMask: [.borderless],
             backing: .buffered,
             defer: false
@@ -201,63 +202,13 @@ final class FeatureGuideSheetController {
         slideBodyLabel.maximumNumberOfLines = 4
         slideBodyLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        // Separate footer bar with hairline divider so body copy never crowds the controls
-        let footerBar = NSView()
-        footerBar.wantsLayer = true
-        footerBar.layer?.backgroundColor =
-            (isDark ? NSColor.white.withAlphaComponent(0.03) : NSColor.black.withAlphaComponent(0.025))
-            .cgColor
-        footerBar.translatesAutoresizingMaskIntoConstraints = false
-
-        let footerDivider = NSView()
-        footerDivider.wantsLayer = true
-        footerDivider.layer?.backgroundColor =
-            (isDark ? NSColor.white.withAlphaComponent(0.09) : NSColor.black.withAlphaComponent(0.08))
-            .cgColor
-        footerDivider.translatesAutoresizingMaskIntoConstraints = false
-
-        dotsStack.orientation = .horizontal
-        dotsStack.alignment = .centerY
-        dotsStack.spacing = 6
-        dotsStack.translatesAutoresizingMaskIntoConstraints = false
-        dotsStack.isHidden = slides.count <= 1
-
-        dotViews.removeAll()
-        for idx in slides.indices {
-            let dot = ClickableDotView { [weak self] in
-                self?.applySlide(index: idx)
-            }
-            dotViews.append(dot)
-            dotsStack.addArrangedSubview(dot)
-        }
-
-        backButton = SubtlePillButton(title: "Back", symbolName: "chevron.left", role: .neutral)
-        backButton.onClick = { [weak self] in
-            guard let self, self.currentIndex > 0 else { return }
-            self.applySlide(index: self.currentIndex - 1)
-        }
-
-        nextButton = SubtlePillButton(title: "Next", symbolName: nil, role: .prominent)
-        nextButton.onClick = { [weak self] in self?.advanceOrDismiss() }
-
-        let navStack = NSStackView(views: [backButton, nextButton])
-        navStack.orientation = .horizontal
-        navStack.alignment = .centerY
-        navStack.spacing = 8
-        navStack.translatesAutoresizingMaskIntoConstraints = false
-
-        footerBar.addSubview(footerDivider)
-        footerBar.addSubview(dotsStack)
-        footerBar.addSubview(navStack)
-
         root.addSubview(headerLeft)
         root.addSubview(headerRight)
         root.addSubview(stageView)
         root.addSubview(slideTitleLabel)
         root.addSubview(slideBodyLabel)
-        root.addSubview(footerBar)
 
-        NSLayoutConstraint.activate([
+        var constraints: [NSLayoutConstraint] = [
             headerLeft.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
             headerLeft.topAnchor.constraint(equalTo: root.topAnchor, constant: 16),
 
@@ -276,24 +227,85 @@ final class FeatureGuideSheetController {
             slideBodyLabel.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 22),
             slideBodyLabel.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -22),
             slideBodyLabel.topAnchor.constraint(equalTo: slideTitleLabel.bottomAnchor, constant: 7),
-            slideBodyLabel.bottomAnchor.constraint(lessThanOrEqualTo: footerBar.topAnchor, constant: -18),
+        ]
 
-            footerBar.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            footerBar.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            footerBar.bottomAnchor.constraint(equalTo: root.bottomAnchor),
-            footerBar.heightAnchor.constraint(equalToConstant: 54),
+        if slides.count > 1 {
+            // Separate footer bar with hairline divider for multi-step guides
+            let footerBar = NSView()
+            footerBar.wantsLayer = true
+            footerBar.layer?.backgroundColor =
+                (isDark ? NSColor.white.withAlphaComponent(0.03) : NSColor.black.withAlphaComponent(0.025))
+                .cgColor
+            footerBar.translatesAutoresizingMaskIntoConstraints = false
 
-            footerDivider.leadingAnchor.constraint(equalTo: footerBar.leadingAnchor),
-            footerDivider.trailingAnchor.constraint(equalTo: footerBar.trailingAnchor),
-            footerDivider.topAnchor.constraint(equalTo: footerBar.topAnchor),
-            footerDivider.heightAnchor.constraint(equalToConstant: 1),
+            let footerDivider = NSView()
+            footerDivider.wantsLayer = true
+            footerDivider.layer?.backgroundColor =
+                (isDark ? NSColor.white.withAlphaComponent(0.09) : NSColor.black.withAlphaComponent(0.08))
+                .cgColor
+            footerDivider.translatesAutoresizingMaskIntoConstraints = false
 
-            dotsStack.leadingAnchor.constraint(equalTo: footerBar.leadingAnchor, constant: 22),
-            dotsStack.centerYAnchor.constraint(equalTo: footerBar.centerYAnchor),
+            dotsStack.orientation = .horizontal
+            dotsStack.alignment = .centerY
+            dotsStack.spacing = 6
+            dotsStack.translatesAutoresizingMaskIntoConstraints = false
 
-            navStack.trailingAnchor.constraint(equalTo: footerBar.trailingAnchor, constant: -20),
-            navStack.centerYAnchor.constraint(equalTo: footerBar.centerYAnchor),
-        ])
+            dotViews.removeAll()
+            for idx in slides.indices {
+                let dot = ClickableDotView { [weak self] in
+                    self?.applySlide(index: idx)
+                }
+                dotViews.append(dot)
+                dotsStack.addArrangedSubview(dot)
+            }
+
+            let back = SubtlePillButton(title: "Back", symbolName: "chevron.left", role: .neutral)
+            back.onClick = { [weak self] in
+                guard let self, self.currentIndex > 0 else { return }
+                self.applySlide(index: self.currentIndex - 1)
+            }
+            backButton = back
+
+            let next = SubtlePillButton(title: "Next", symbolName: nil, role: .prominent)
+            next.onClick = { [weak self] in self?.advanceOrDismiss() }
+            nextButton = next
+
+            let navStack = NSStackView(views: [back, next])
+            navStack.orientation = .horizontal
+            navStack.alignment = .centerY
+            navStack.spacing = 8
+            navStack.translatesAutoresizingMaskIntoConstraints = false
+
+            footerBar.addSubview(footerDivider)
+            footerBar.addSubview(dotsStack)
+            footerBar.addSubview(navStack)
+            root.addSubview(footerBar)
+
+            constraints += [
+                slideBodyLabel.bottomAnchor.constraint(lessThanOrEqualTo: footerBar.topAnchor, constant: -18),
+                footerBar.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+                footerBar.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+                footerBar.bottomAnchor.constraint(equalTo: root.bottomAnchor),
+                footerBar.heightAnchor.constraint(equalToConstant: 54),
+
+                footerDivider.leadingAnchor.constraint(equalTo: footerBar.leadingAnchor),
+                footerDivider.trailingAnchor.constraint(equalTo: footerBar.trailingAnchor),
+                footerDivider.topAnchor.constraint(equalTo: footerBar.topAnchor),
+                footerDivider.heightAnchor.constraint(equalToConstant: 1),
+
+                dotsStack.leadingAnchor.constraint(equalTo: footerBar.leadingAnchor, constant: 22),
+                dotsStack.centerYAnchor.constraint(equalTo: footerBar.centerYAnchor),
+
+                navStack.trailingAnchor.constraint(equalTo: footerBar.trailingAnchor, constant: -20),
+                navStack.centerYAnchor.constraint(equalTo: footerBar.centerYAnchor),
+            ]
+        } else {
+            constraints.append(
+                slideBodyLabel.bottomAnchor.constraint(lessThanOrEqualTo: root.bottomAnchor, constant: -18)
+            )
+        }
+
+        NSLayoutConstraint.activate(constraints)
     }
 
     private func applySlide(index: Int) {
@@ -305,9 +317,10 @@ final class FeatureGuideSheetController {
         stepBadge.stringValue = "\(index + 1) / \(slides.count)"
         stageView.setScene(slide.scene, accent: section.badgeColor)
 
+        guard slides.count > 1, let backButton else { return }
         backButton.isHidden = index == 0
         let isLast = index == slides.count - 1
-        nextButton.removeFromSuperview()
+        nextButton?.removeFromSuperview()
         let freshNext = SubtlePillButton(
             title: isLast ? "Done" : "Next",
             symbolName: isLast ? "checkmark" : "chevron.right",

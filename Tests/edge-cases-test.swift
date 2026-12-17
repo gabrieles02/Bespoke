@@ -636,7 +636,7 @@ struct EdgeCases {
         expect(
             thirdStep.currentSpan.minCol == 2 && thirdStep.currentSpan.maxCol == 2,
             "J27b continuing right reaches Right 1/3")
-        // From Right 1/3, drag left -> Right 2/3 (Gabriel's exact repro!)
+        // From Right 1/3, drag left -> Right 2/3
         _ = thirdStep.update(cx: 0.52, cy: 0.50, sensitivity: .normal) // clamp right follow-through
         expect(
             thirdStep.update(cx: 0.46, cy: 0.50, sensitivity: .normal)
