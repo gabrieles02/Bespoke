@@ -457,7 +457,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         leftStack.spacing = 7
         leftStack.translatesAutoresizingMaskIntoConstraints = false
 
-        let quitPill = SubtlePillButton(title: "Quit Bespoke", role: .destructive)
+        let quitPill = SubtlePillButton(title: "Quit", role: .destructive)
         quitPill.onClick = { NSApp.terminate(nil) }
 
         footer.addSubview(leftStack)
