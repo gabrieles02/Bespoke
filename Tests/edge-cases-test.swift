@@ -42,7 +42,10 @@ struct EdgeCases {
         partF_hidutilMerge()
         partG_hoverDelay()
         partH_brightness()
-        partI_fnAsControl()
+        partJ_swish()
+        partK_edgeSliders()
+        partL_statsAndBattery()
+        partM_updates()
     }
 
     // MARK: - A: decoder edges — everything unknown becomes Don't Remap.
@@ -196,16 +199,12 @@ struct EdgeCases {
         for key in [
             "spotlightKeyAction", "dictationKeyAction", "doNotDisturbKeyAction",
             "hoverActivationEnabled", "hoverActivationDelayMs",
-            "externalBrightnessEnabled", "fnControlApps", "fnControlEnabled",
-            "minecraftFnSneakEnabled",
-            "glideSpeed",
+            "externalBrightnessEnabled",
+            "glideSpeed", "swishConfig", "edgeSliderConfig", "statsConfig",
+            "autoCheckUpdates",
         ] {
             own.removeObject(forKey: key)
         }
-        // Empty list, not missing: a missing key seeds Minecraft/Prism from /Applications.
-        own.set("[]", forKey: "fnControlApps")
-        // Skip SpaceGlide inherit so the harness never opens that suite.
-        own.set(true, forKey: "didInheritFromSpaceGlide")
     }
 
     static func partD_persist() {
@@ -377,6 +376,16 @@ struct EdgeCases {
         expect(
             BrightnessKey.parseAuxControl(subtype: 0, data1: (2 << 16) | (0x0A << 8)) == nil,
             "H11 non-aux subtype is ignored")
+        expect(
+            BrightnessKey.parseKeyCode(BrightnessKey.f14KeyCode) == .down,
+            "H11b F14 (107) parses as brightness down (Alcove / external keyboard)")
+        expect(
+            BrightnessKey.parseKeyCode(BrightnessKey.f15KeyCode) == .up,
+            "H11c F15 (113) parses as brightness up (Alcove / external keyboard)")
+        expect(
+            BrightnessKey.parseKeyCode(145) == .down && BrightnessKey.parseKeyCode(144) == .up
+                && BrightnessKey.parseKeyCode(0) == nil,
+            "H11d legacy 145/144 parse and normal keys return nil")
 
         expect(
             BrightnessKey.action(key: .up, keyIsDown: true, modifiers: []) == .step(.up, fine: false),
@@ -443,8 +452,12 @@ struct EdgeCases {
         let read = DDCPackets.readRequest(command: DDCPackets.luminance)
         expect(Array(read.prefix(3)) == [0x82, 0x01, 0x10], "H23 read header is luminance")
         expect(
-            read[3] == DDCPackets.checksum(initial: 0x6E, bytes: read.dropLast()),
-            "H24 read checksum covers the payload")
+            read[3] == DDCPackets.checksum(initial: 0x6E ^ 0x51, bytes: read.dropLast()),
+            "H24 read checksum covers host + dataAddress + payload (VESA DDC/CI)")
+        let legacyRead = DDCPackets.legacyReadRequest(command: DDCPackets.luminance)
+        expect(
+            legacyRead[3] == DDCPackets.checksum(initial: 0x6E, bytes: legacyRead.dropLast()),
+            "H24b legacy read fallback checksum omits dataAddress")
 
         var reply = [UInt8](repeating: 0, count: 11)
         reply[6] = 0
@@ -455,220 +468,509 @@ struct EdgeCases {
         expect(
             DDCPackets.parseReadReply(reply).map { $0.current == 42 && $0.max == 100 } == true,
             "H25 valid reply parses current/max")
+        var errReply: [UInt8] = [0x6E, 0x88, 0x02, 0x01, 0x10, 0x00, 0x00, 0x64, 0x00, 0x32, 0]
+        errReply[10] = DDCPackets.checksum(initial: 0x50, bytes: errReply.dropLast())
+        expect(
+            DDCPackets.parseReadReply(errReply) == nil,
+            "H25b unsupported VCP error reply is rejected")
         reply[10] ^= 0xFF
         expect(DDCPackets.parseReadReply(reply) == nil, "H26 bad checksum is rejected")
         expect(DDCPackets.parseReadReply([0, 1, 2]) == nil, "H27 short reply is rejected")
     }
 
-    // MARK: - I: Fn is Left Control only in selected apps.
+    // MARK: - J: Swish titlebar gestures, role modifiers, live geometry, and double-tap.
 
-    static func partI_fnAsControl() {
+    static func partJ_swish() {
         expect(
-            FnControlApp.pathToken(
-                bundlePath: "/Applications/Minecraft.app", displayName: "Minecraft")
-                == "minecraft",
-            "I1 Minecraft.app token is minecraft")
+            SwishGestureClassifier.classify(dx: 0.02, dy: 0.01, pinchRatio: 1.0) == nil,
+            "J1 sub-threshold movement returns nil")
         expect(
-            FnControlApp.pathToken(
-                bundlePath: "/Applications/Prism Launcher.app", displayName: "Prism Launcher")
-                == "prismlauncher",
-            "I2 Prism Launcher token drops spaces")
+            SwishGestureClassifier.classify(dx: -0.10, dy: 0.01, pinchRatio: 1.0) == .left,
+            "J2 swipe left classifies")
+        expect(
+            SwishGestureClassifier.classify(dx: 0.10, dy: 0.0, pinchRatio: 1.0) == .right,
+            "J3 swipe right classifies")
+        expect(
+            SwishGestureClassifier.classify(dx: 0.0, dy: 0.10, pinchRatio: 1.0) == .up,
+            "J4 swipe up classifies")
+        expect(
+            SwishGestureClassifier.classify(dx: 0.0, dy: -0.10, pinchRatio: 1.0) == .down,
+            "J5 swipe down classifies")
+        expect(
+            SwishGestureClassifier.classify(dx: -0.09, dy: 0.09, pinchRatio: 1.0) == .topLeft,
+            "J6 diagonal top-left classifies")
+        expect(
+            SwishGestureClassifier.classify(dx: 0.09, dy: -0.09, pinchRatio: 1.0) == .bottomRight,
+            "J7 diagonal bottom-right classifies")
+        expect(
+            SwishGestureClassifier.classify(dx: 0.0, dy: 0.0, pinchRatio: 0.72) == .pinchIn,
+            "J8 pinch-in classifies")
+        expect(
+            SwishGestureClassifier.classify(dx: 0.0, dy: 0.0, pinchRatio: 1.32) == .pinchOut,
+            "J9 pinch-out classifies")
 
-        let minecraft = FnControlApp(
-            bundleIdentifier: "com.mojang.minecraftlauncher",
-            displayName: "Minecraft Launcher",
-            bundlePath: "/Applications/Minecraft.app",
-            pathToken: "minecraft")
-        let prism = FnControlApp(
-            bundleIdentifier: "org.prismlauncher.PrismLauncher",
-            displayName: "Prism Launcher",
-            bundlePath: "/Applications/Prism Launcher.app",
-            pathToken: "prismlauncher")
-        let selected = [minecraft, prism]
+        let cfg = SwishConfig()
+        expect(
+            cfg.resolveAction(for: .up, heldModifiers: []) == .maximize,
+            "J10 plain Up swipe maximizes 100%")
+        expect(
+            cfg.resolveAction(for: .up, heldModifiers: [.shift]) == .almostMaximize,
+            "J11 Secondary (Shift)+Up swipe does 90% max")
+        expect(
+            cfg.resolveAction(for: .right, heldModifiers: [.command]) == .moveScreenRight,
+            "J12 Screen (Cmd)+Right moves to right display")
+        expect(
+            cfg.resolveAction(for: .down, heldModifiers: [.control]) == .closeWindow,
+            "J12b General (Ctrl)+Down closes window")
+        expect(
+            cfg.resolveAction(for: .pinchInTwice, heldModifiers: []) == .quitApp,
+            "J12c Double pinch in quits app without extra modifiers")
+        expect(
+            cfg.resolveAction(for: .topLeft, heldModifiers: [.shift]) == .topLeftSixth,
+            "J12d Secondary (Shift)+TopLeft snaps to top-left sixth")
 
-        let launcher = FnControlTarget.AppIdentity(
-            bundleIdentifier: "com.mojang.minecraftlauncher",
-            bundlePath: "/Applications/Minecraft.app")
+        let screen = CGRect(x: 0, y: 25, width: 1600, height: 1000)
+        let almost = SwishGeometry.targetFrame(
+            for: .almostMaximize, currentFrame: .zero, visibleFrame: screen)
         expect(
-            FnControlTarget.matches(launcher, selected: selected),
-            "I3 selected launcher bundle matches")
+            almost == CGRect(x: 80, y: 75, width: 1440, height: 900),
+            "J13 almostMaximize produces exact centered 90% rect")
+        let almost80 = SwishGeometry.targetFrame(
+            for: .almostMaximize, currentFrame: .zero, visibleFrame: screen, almostMaxPercent: 80)
+        expect(
+            almost80 == CGRect(x: 160, y: 125, width: 1280, height: 800),
+            "J13b custom almostMaxPercent produces exact centered 80% rect")
 
-        let java = FnControlTarget.AppIdentity(
-            executablePath:
-                "/Users/gabriel/Library/Application Support/minecraft/runtime/java-runtime-epsilon/jre.bundle/Contents/Home/bin/java"
-        )
-        expect(
-            FnControlTarget.matches(java, selected: selected),
-            "I4 Java under Application Support/minecraft matches")
+        let half = SwishGeometry.targetFrame(
+            for: .leftHalf, currentFrame: CGRect(x: 200, y: 200, width: 600, height: 500),
+            visibleFrame: screen)!
+        expect(half == CGRect(x: 0, y: 25, width: 800, height: 1000), "J14 Left half is exact 50%")
+        let third = SwishGeometry.targetFrame(
+            for: .leftThird, currentFrame: half, visibleFrame: screen)!
+        expect(abs(third.width - 533) <= 1, "J15 Left third starts at 1/3")
+        let rightThird = SwishGeometry.targetFrame(
+            for: .rightThird, currentFrame: third, visibleFrame: screen)!
+        expect(abs(rightThird.width - 533) <= 1 && rightThird.maxX == screen.maxX, "J16 Right third snaps cleanly to rightmost 1/3")
 
-        let prismJava = FnControlTarget.AppIdentity(
-            executablePath:
-                "/Users/gabriel/Library/Application Support/PrismLauncher/java/bin/java")
+        let dest = CGRect(x: 1600, y: 0, width: 2560, height: 1440)
+        let adj = SwishGeometry.adjacentDisplay(
+            from: screen, in: [screen, dest], direction: .moveScreenRight)
+        expect(adj == dest, "J17a directional adjacentDisplay finds right display")
+        let moved = SwishGeometry.frameOnOtherDisplay(
+            currentFrame: CGRect(x: 0, y: 25, width: 800, height: 1000),
+            sourceVisible: screen, destVisible: dest)
         expect(
-            FnControlTarget.matches(prismJava, selected: selected),
-            "I5 Java under Application Support/PrismLauncher matches")
-
-        let child = FnControlTarget.AppIdentity(
-            bundleIdentifier: "net.java.openjdk.java",
-            ancestorBundleIdentifiers: ["com.mojang.minecraftlauncher"])
-        expect(
-            FnControlTarget.matches(child, selected: selected),
-            "I6 child of a selected launcher matches")
-
-        let helium = FnControlTarget.AppIdentity(
-            bundleIdentifier: "net.imput.helium",
-            bundlePath: "/Applications/Helium.app",
-            executablePath: "/Applications/Helium.app/Contents/MacOS/Helium")
-        expect(
-            !FnControlTarget.matches(helium, selected: selected),
-            "I7 other apps do not match")
-
-        let otherJava = FnControlTarget.AppIdentity(executablePath: "/usr/bin/java")
-        expect(
-            !FnControlTarget.matches(otherJava, selected: selected),
-            "I8 generic Java does not match")
-        expect(
-            !FnControlTarget.matches(launcher, selected: []),
-            "I9 empty selection never matches")
-
-        expect(
-            FnAsControl.action(
-                matchesFrontmost: false, keyCode: FnAsControl.fnKeyCode,
-                isFlagsChanged: true, flags: .maskSecondaryFn) == .passthrough,
-            "I10 unmatched app never intercepts")
-        expect(
-            FnAsControl.action(
-                matchesFrontmost: true, keyCode: FnAsControl.fnKeyCode,
-                isFlagsChanged: true, flags: .maskSecondaryFn) == .controlDown,
-            "I11 Fn down in a selected app is Control down")
-        expect(
-            FnAsControl.action(
-                matchesFrontmost: true, keyCode: FnAsControl.fnKeyCode,
-                isFlagsChanged: true, flags: []) == .controlUp,
-            "I12 Fn up in a selected app is Control up")
-        expect(
-            FnAsControl.action(
-                matchesFrontmost: true, keyCode: 0x3B,
-                isFlagsChanged: true, flags: .maskSecondaryFn) == .passthrough,
-            "I13 real Control is left alone")
-        expect(
-            FnAsControl.action(
-                matchesFrontmost: true, keyCode: FnAsControl.fnKeyCode,
-                isFlagsChanged: false, flags: .maskSecondaryFn) == .passthrough,
-            "I14 non-flags Fn events are left alone")
-
-        let commandFn: CGEventFlags = [.maskCommand, .maskSecondaryFn]
-        expect(
-            FnAsControl.action(
-                matchesFrontmost: true, keyCode: FnAsControl.fnKeyCode,
-                isFlagsChanged: true, flags: commandFn) == .passthrough,
-            "I20 Command+Fn down stays Fn")
-        expect(
-            FnAsControl.action(
-                matchesFrontmost: true, keyCode: FnAsControl.fnKeyCode,
-                isFlagsChanged: true, flags: .maskCommand) == .passthrough,
-            "I21 Command+Fn up stays Fn")
-        expect(
-            FnAsControl.action(
-                matchesFrontmost: true, keyCode: FnAsControl.fnKeyCode,
-                isFlagsChanged: true, flags: [.maskAlternate, .maskSecondaryFn])
-                == .controlDown,
-            "I22 Option+Fn is still Control")
-        expect(
-            FnAsControl.action(
-                matchesFrontmost: false, keyCode: FnAsControl.fnKeyCode,
-                isFlagsChanged: true, flags: commandFn) == .passthrough,
-            "I23 unmatched Command+Fn never intercepts")
-        expect(
-            FnAsControl.mappingWanted(matchesFrontmost: true, commandDown: false),
-            "I24 selected app without Command maps Fn to Control")
-        expect(
-            !FnAsControl.mappingWanted(matchesFrontmost: true, commandDown: true),
-            "I25 Command pauses the Fn hidutil map")
-        expect(
-            !FnAsControl.mappingWanted(matchesFrontmost: false, commandDown: false),
-            "I26 unmatched app never maps Fn")
-
-        let f3 = Int(kVK_F3)
-        let stripped = FnAsControl.keyFlags(
-            commandFn, matchesFrontmost: true, keyCode: f3)
-        expect(
-            !stripped.contains(.maskCommand) && stripped.contains(.maskSecondaryFn),
-            "I27 Command+Fn+F3 drops Command and keeps Fn")
-        expect(
-            FnAsControl.keyFlags(.maskCommand, matchesFrontmost: true, keyCode: 0)
-                == .maskCommand,
-            "I28 Command without Fn keeps Command on other keys")
-        expect(
-            FnAsControl.keyFlags(commandFn, matchesFrontmost: false, keyCode: f3)
-                == commandFn,
-            "I29 unmatched Command+Fn+F3 is left alone")
-        let deviceCommand = CGEventFlags(rawValue: commandFn.rawValue | 0x18)
-        let deviceStripped = FnAsControl.keyFlags(
-            deviceCommand, matchesFrontmost: true, keyCode: f3)
-        expect(
-            deviceStripped.rawValue & 0x18 == 0
-                && deviceStripped.contains(.maskSecondaryFn),
-            "I30 Command device bits are stripped from F-keys")
-        let shiftCommandFn: CGEventFlags = [
-            .maskShift, .maskCommand, .maskSecondaryFn,
-        ]
-        let shiftKept = FnAsControl.keyFlags(
-            shiftCommandFn, matchesFrontmost: true, keyCode: f3)
-        expect(
-            shiftKept.contains(.maskShift) && !shiftKept.contains(.maskCommand),
-            "I38 Shift survives Command+Fn+F3")
-        expect(
-            FnAsControl.isArmed(enabled: true, hasApps: true),
-            "I31 enabled with apps is armed")
-        expect(
-            !FnAsControl.isArmed(enabled: false, hasApps: true),
-            "I32 toggle off disarms even with apps")
-        expect(
-            !FnAsControl.isArmed(enabled: true, hasApps: false),
-            "I33 enabled with no apps is idle")
+            moved.minX == 1600 && moved.width == 1280 && moved.height == 1440,
+            "J17b cross-display move scales proportionally onto destination")
 
         resetDefaults()
-        let first = SettingsStore()
-        expect(first.fnControlApps.isEmpty, "I15 reset store has no Fn apps")
-        expect(!first.fnControlEnabled, "I34 empty list defaults the toggle off")
-        first.addFnControlApp(minecraft)
-        first.addFnControlApp(minecraft)
-        expect(first.fnControlApps == [minecraft], "I16 duplicate add is ignored")
+        let store = SettingsStore()
+        var custom = store.swishConfig
+        custom.swipeUpAlt.modifier = .option
+        custom.swipeUpAlt.almostMaxPercent = 80
+        custom.cancelTimeoutSeconds = 1.2
+        custom.swipeDown.action = .restoreOrMinimize
+        custom.thirds.modifier = .function
+        store.setSwishConfig(custom)
+        let reloadedSwish = SettingsStore().swishConfig
+        let resolvedAlt = reloadedSwish.resolveBinding(for: .up, heldModifiers: [.option])
         expect(
-            SettingsStore().fnControlApps == [minecraft],
-            "I17 selected apps survive a relaunch")
-        SettingsStore().removeFnControlApp(id: minecraft.id)
-        expect(SettingsStore().fnControlApps.isEmpty, "I18 remove clears the app")
-        first.setFnControlEnabled(true)
-        expect(SettingsStore().fnControlEnabled, "I35 enable survives a relaunch")
-        first.setFnControlEnabled(false)
-        expect(!SettingsStore().fnControlEnabled, "I36 disable survives a relaunch")
-        first.removeFnControlApp(id: minecraft.id)
-        UserDefaults.standard.removeObject(forKey: "fnControlEnabled")
-        first.addFnControlApp(minecraft)
-        expect(
-            SettingsStore().fnControlEnabled,
-            "I37 apps with a missing toggle key default on")
-        SettingsStore().removeFnControlApp(id: minecraft.id)
+            resolvedAlt.action == .almostMaximize
+                && resolvedAlt.almostMaxPercent == 80
+                && abs(reloadedSwish.cancelTimeoutSeconds - 1.2) < 0.001
+                && reloadedSwish.swipeDown.action == .restoreOrMinimize
+                && reloadedSwish.resolveAction(for: .left, heldModifiers: [.function]) == .leftThird,
+            "J18 per-action single modifiers, Almost Max %, and cancel timeout survive relaunch")
 
-        if let live = FnControlApp.make(fromAppPath: "/Applications/Minecraft.app") {
-            var hits = 0
-            for app in NSWorkspace.shared.runningApplications
-            where app.bundleIdentifier == "com.mojang.minecraftlauncher" {
-                let identity = FnControlTarget.AppIdentity(
-                    bundleIdentifier: app.bundleIdentifier ?? "",
-                    bundlePath: app.bundleURL?.path ?? "",
-                    executablePath: app.executableURL?.path ?? "")
-                expect(
-                    FnControlTarget.matches(identity, selected: [live]),
-                    "I19 live Minecraft Launcher matches the selected app")
-                hits += 1
-                print(
-                    "ARTIFACT fn-control-match pid=\(app.processIdentifier) name=\(app.localizedName ?? "")"
-                )
-            }
-            expect(hits >= 0, "I19b live scan completed")
+        // Double-tap Restore → Center workflow (Finder bottom-left → left half → double-tap → double-tap)
+        let finderOrig = CGRect(x: 20, y: 580, width: 520, height: 420)
+        let finderHalf = CGRect(x: 0, y: 25, width: 800, height: 1000)
+        let step1 = SwishRestoreTarget.resolve(
+            savedFrame: finderOrig, currentFrame: finderHalf, visibleFrame: screen)
+        expect(
+            step1.target == finderOrig && step1.consumedSaved,
+            "J19 1st double-tap restores exact pre-Swish frame")
+        let step2 = SwishRestoreTarget.resolve(
+            savedFrame: nil, currentFrame: finderOrig, visibleFrame: screen)
+        expect(
+            step2.target == CGRect(x: 540, y: 315, width: 520, height: 420) && !step2.consumedSaved,
+            "J20 2nd double-tap (or no prior Swish state) centers window immediately")
+
+        let dt = SwishDoubleTapDetector()
+        expect(
+            !dt.noteTapCompleted(windowID: 42, duration: 0.09, maxMove: 0.01, minPinch: 0.98, maxPinch: 1.02, liftTimestamp: 10.0),
+            "J21 first 2-finger tap arms double-tap detector")
+        expect(
+            dt.noteTapCompleted(windowID: 42, duration: 0.09, maxMove: 0.01, minPinch: 0.99, maxPinch: 1.01, liftTimestamp: 10.22),
+            "J22 second 2-finger tap within gap fires double-tap")
+        expect(
+            !dt.noteTapCompleted(windowID: 42, duration: 0.09, maxMove: 0.01, minPinch: 0.99, maxPinch: 1.01, liftTimestamp: 10.40),
+            "J23 third tap resets cleanly instead of triple-firing")
+        expect(
+            !dt.noteTapCompleted(windowID: 42, duration: 0.09, maxMove: 0.08, minPinch: 0.99, maxPinch: 1.01, liftTimestamp: 10.55),
+            "J24 moving swipe does not count as tap")
+
+        // Grid drag-chaining: Thirds & Sixths only (never Quarters)
+        expect(
+            SwishGridStepper(initialAction: .topLeft, cx: 0.5, cy: 0.5) == nil,
+            "J25 Quarters do not enter grid drag-chaining")
+        var thirdStep = SwishGridStepper(initialAction: .leftThird, cx: 0.30, cy: 0.50)!
+        // Follow-through further left clamps cleanly at Left 1/3
+        expect(
+            !thirdStep.update(cx: 0.20, cy: 0.50, sensitivity: .normal)
+                && thirdStep.currentSpan.minCol == 0 && thirdStep.currentSpan.maxCol == 0,
+            "J26a follow-through past left edge clamps at Left 1/3 with zero deadzone")
+        // Nudge right -> Left 2/3
+        expect(
+            thirdStep.update(cx: 0.26, cy: 0.50, sensitivity: .normal)
+                && thirdStep.currentSpan.minCol == 0 && thirdStep.currentSpan.maxCol == 1
+                && abs(thirdStep.currentSpan.frame(in: screen).width - 1067) <= 1,
+            "J26b dragging right from Left 1/3 expands immediately to Left 2/3")
+        // Continue right -> Center 1/3 -> Right 2/3 -> Right 1/3
+        _ = thirdStep.update(cx: 0.32, cy: 0.50, sensitivity: .normal)
+        expect(
+            thirdStep.currentSpan.minCol == 1 && thirdStep.currentSpan.maxCol == 1,
+            "J27a continuing right resets cleanly through Center 1/3")
+        _ = thirdStep.update(cx: 0.44, cy: 0.50, sensitivity: .normal)
+        expect(
+            thirdStep.currentSpan.minCol == 2 && thirdStep.currentSpan.maxCol == 2,
+            "J27b continuing right reaches Right 1/3")
+        // From Right 1/3, drag left -> Right 2/3 (Gabriel's exact repro!)
+        _ = thirdStep.update(cx: 0.52, cy: 0.50, sensitivity: .normal) // clamp right follow-through
+        expect(
+            thirdStep.update(cx: 0.46, cy: 0.50, sensitivity: .normal)
+                && thirdStep.currentSpan.minCol == 1 && thirdStep.currentSpan.maxCol == 2,
+            "J27c dragging left from Right 1/3 immediately creates Right 2/3")
+        // Drag back all the way left -> cleanly returns to Left 1/3 (never stuck at 2/3)
+        _ = thirdStep.update(cx: 0.28, cy: 0.50, sensitivity: .normal)
+        expect(
+            thirdStep.currentSpan.minCol == 0 && thirdStep.currentSpan.maxCol == 0,
+            "J27d dragging back left cleanly resets to Left 1/3 without getting stuck")
+
+        var sixthStep = SwishGridStepper(initialAction: .topLeftSixth, cx: 0.30, cy: 0.70)!
+        expect(
+            sixthStep.update(cx: 0.36, cy: 0.70, sensitivity: .normal)
+                && sixthStep.currentSpan.minCol == 0 && sixthStep.currentSpan.maxCol == 1
+                && sixthStep.currentSpan.minRow == 0 && sixthStep.currentSpan.maxRow == 0,
+            "J28 dragging horizontally from Top-Left Sixth connects 2/6")
+        expect(
+            sixthStep.update(cx: 0.36, cy: 0.61, sensitivity: .normal)
+                && sixthStep.currentSpan.minCol == 0 && sixthStep.currentSpan.maxCol == 1
+                && sixthStep.currentSpan.minRow == 0 && sixthStep.currentSpan.maxRow == 1
+                && sixthStep.currentSpan.frame(in: screen).height == 1000,
+            "J29 dragging down from Top-Left 2/6 connects 4/6 (2×2 block)")
+
+        // Two-stage Double Pinch In (Close -> pause/rebound -> Quit)
+        var pinch = SwishPinchTracker()
+        expect(
+            pinch.process(dist: 0.25, startDist: 0.35, timestamp: 1.0, sensitivity: .normal) == .firstPinch,
+            "J30a first inward pinch enters firstPinch")
+        expect(
+            pinch.process(dist: 0.25, startDist: 0.35, timestamp: 1.09, sensitivity: .normal) == .armedForSecond,
+            "J30b short pause (>= 75 ms) arms second pinch stage")
+        expect(
+            pinch.process(dist: 0.19, startDist: 0.35, timestamp: 1.15, sensitivity: .normal) == .secondPinch,
+            "J30c second inward pinch promotes to secondPinch (Quit)")
+
+        // Clickable icon toggle disables binding without erasing action/modifier
+        var toggleCfg = SwishConfig()
+        toggleCfg.pinchIn.enabled = false
+        expect(
+            toggleCfg.resolveAction(for: .pinchIn, heldModifiers: []) == .none
+                && toggleCfg.pinchIn.action == .closeWindow,
+            "J31 disabled binding resolves to .none while preserving configured action")
+
+        // Move between spaces (Ctrl + Left / Right by default, customizable & toggleable)
+        expect(
+            cfg.resolveAction(for: .left, heldModifiers: [.control]) == .moveSpaceLeft
+                && cfg.resolveAction(for: .right, heldModifiers: [.control]) == .moveSpaceRight,
+            "J32a Ctrl+Left/Right resolves to Move between spaces")
+        var noSpaceCfg = SwishConfig()
+        noSpaceCfg.spaceMove.enabled = false
+        expect(
+            noSpaceCfg.resolveAction(for: .left, heldModifiers: [.control]) == .leftHalf,
+            "J32b disabling Move between spaces falls back cleanly without erasing modifier")
+        let parsedHotKey = SwishSpaceHelper.parseSymbolicHotKey(entry: [
+            "enabled": 1,
+            "value": ["parameters": [65535, 124, 8_650_752]],
+        ])
+        expect(
+            parsedHotKey?.keyCode == 124
+                && parsedHotKey?.flags.contains(.maskControl) == true,
+            "J32c parses macOS AppleSymbolicHotKeys 79/81 entry")
+        let sampleSpaces: [SwishSpaceHelper.ManagedSpaceEntry] = [
+            .init(id: 1, type: 0),
+            .init(id: 2, type: 4), // fullscreen space
+            .init(id: 3, type: 0),
+        ]
+        expect(
+            SwishSpaceHelper.hasAdjacentDesktopSpace(spaces: sampleSpaces, currentID: 1, movingRight: true)
+                && !SwishSpaceHelper.hasAdjacentDesktopSpace(spaces: sampleSpaces, currentID: 1, movingRight: false)
+                && !SwishSpaceHelper.hasAdjacentDesktopSpace(spaces: sampleSpaces, currentID: 3, movingRight: true),
+            "J32d detects adjacent desktop spaces across fullscreen spaces")
+
+        // Bumped sensitivity scale + anti-false-trigger gates + strict 2×2 Quarter corner hopping
+        expect(
+            abs(SwishSensitivity.normal.swipeThreshold - 0.044) < 0.001
+                && SwishSensitivity.verySnappy.swipeThreshold < SwishSensitivity.snappy.swipeThreshold
+                && SwishSensitivity.snappy.swipeThreshold < SwishSensitivity.normal.swipeThreshold,
+            "J33a sensitivity bumped across the board (old Very Snappy == new Normal)")
+        expect(
+            SwishGestureClassifier.isCoherentTwoFingerSwipe(
+                dx: 0.026, dy: 0, f0dx: 0.026, f0dy: 0, f1dx: 0.026, f1dy: 0,
+                sensitivity: .verySnappy)
+                && !SwishGestureClassifier.isCoherentTwoFingerSwipe(
+                    dx: 0.026, dy: 0, f0dx: 0.052, f0dy: 0, f1dx: 0.0, f1dy: 0,
+                    sensitivity: .verySnappy),
+            "J33b coherent 2-finger gate accepts tiny flicks while rejecting 1-finger rolls")
+        expect(
+            SwishGestureClassifier.classify(
+                dx: 0, dy: 0, pinchRatio: 0.88, pinchDelta: -0.008, sensitivity: .verySnappy) == nil
+                && SwishGestureClassifier.classify(
+                    dx: 0, dy: 0, pinchRatio: 0.88, pinchDelta: -0.025, sensitivity: .verySnappy) == .pinchIn,
+            "J33c pinch delta floor blocks close-finger wobble while passing deliberate pinches")
+
+        var qStep = SwishQuarterStepper(initialAction: .topLeft, cx: 0.30, cy: 0.70)!
+        _ = qStep.update(cx: 0.22, cy: 0.78, sensitivity: .verySnappy) // clamp top-left coast
+        expect(
+            qStep.currentAction == .topLeft
+                && qStep.update(cx: 0.25, cy: 0.78, sensitivity: .verySnappy)
+                && qStep.currentAction == .topRight
+                && qStep.update(cx: 0.25, cy: 0.74, sensitivity: .verySnappy)
+                && qStep.currentAction == .bottomRight
+                && qStep.update(cx: 0.22, cy: 0.74, sensitivity: .verySnappy)
+                && qStep.currentAction == .bottomLeft,
+            "J33d Quarter stepper hops effortlessly corner-to-corner and never produces Halves")
+
+        // Smart Restore invalidation (manual 3-finger drag & cross-display safety) + Shift+Double-tap Center
+        let snappedRec = SwishSavedFrameRecord(preSnapFrame: finderOrig, snappedFrame: finderHalf)
+        let manualDragged = CGRect(x: 340, y: 210, width: 800, height: 1000)
+        let afterManualDrag = SwishRestoreTarget.resolve(
+            savedRecord: snappedRec, currentFrame: manualDragged, visibleFrame: screen)
+        expect(
+            !afterManualDrag.didRestore && afterManualDrag.consumedSaved
+                && afterManualDrag.target == CGRect(x: 400, y: 25, width: 800, height: 1000),
+            "J34a manual drag invalidates stale Restore and Centers cleanly")
+
+        let otherDisplayOrig = CGRect(x: 1900, y: 200, width: 600, height: 500)
+        let crossDispRec = SwishSavedFrameRecord(preSnapFrame: otherDisplayOrig, snappedFrame: finderHalf)
+        let crossDispResolve = SwishRestoreTarget.resolve(
+            savedRecord: crossDispRec, currentFrame: finderHalf, visibleFrame: screen)
+        expect(
+            !crossDispResolve.didRestore && crossDispResolve.target.minX < screen.maxX,
+            "J34b Restore never teleports window back to a different display")
+
+        expect(
+            cfg.resolveAction(for: .doubleTap, heldModifiers: []) == .restoreOrCenter,
+            "J34c Double-tap resolves cleanly to Restore / Center")
+
+        expect(
+            SwishGestureClassifier.classify(dx: -0.05, dy: -0.10, pinchRatio: 1.0, sensitivity: .normal) == .bottomLeft
+                && SwishGestureClassifier.classify(dx: 0.05, dy: -0.10, pinchRatio: 1.0, sensitivity: .normal) == .bottomRight
+                && SwishGestureClassifier.classify(dx: 0.0, dy: -0.10, pinchRatio: 1.0, sensitivity: .normal) == .down,
+            "J34d isotropic trackpad aspect ratio gives bottom Quarters room without Minimize stealing them")
+
+        // Dedicated Sixths modifier (e.g. Ctrl) covers all 8 directions without falling back to Halves/Quarters/Minimize
+        var sixthsCtrl = SwishConfig()
+        sixthsCtrl.sixths.modifier = .control
+        sixthsCtrl.thirds.modifier = .shift
+        sixthsCtrl.spaceMove.modifier = .option
+        sixthsCtrl.screenMove.modifier = .command
+        expect(
+            sixthsCtrl.resolveAction(for: .topLeft, heldModifiers: [.control]) == .topLeftSixth
+                && sixthsCtrl.resolveAction(for: .up, heldModifiers: [.control]) == .topCenterSixth
+                && sixthsCtrl.resolveAction(for: .topRight, heldModifiers: [.control]) == .topRightSixth
+                && sixthsCtrl.resolveAction(for: .bottomLeft, heldModifiers: [.control]) == .bottomLeftSixth
+                && sixthsCtrl.resolveAction(for: .down, heldModifiers: [.control]) == .bottomCenterSixth
+                && sixthsCtrl.resolveAction(for: .bottomRight, heldModifiers: [.control]) == .bottomRightSixth
+                && sixthsCtrl.resolveAction(for: .left, heldModifiers: [.control]) == .leftTwoSixths
+                && sixthsCtrl.resolveAction(for: .right, heldModifiers: [.control]) == .rightTwoSixths,
+            "J35a dedicated Sixths modifier resolves to Sixths in all 8 directions (never Halves/Quarters/Minimize)")
+        var colSixth = SwishGridStepper(initialAction: .leftTwoSixths, cx: 0.5, cy: 0.5)!
+        expect(
+            colSixth.currentSpan.cols == 3 && colSixth.currentSpan.rows == 2
+                && colSixth.currentSpan.minCol == 0 && colSixth.currentSpan.maxCol == 0
+                && colSixth.currentSpan.minRow == 0 && colSixth.currentSpan.maxRow == 1
+                && colSixth.update(cx: 0.5, cy: 0.56, sensitivity: .normal)
+                && colSixth.currentSpan.minRow == 0 && colSixth.currentSpan.maxRow == 0,
+            "J35b leftTwoSixths enters 3×2 Sixths stepper and nudging up narrows cleanly to Top-Left 1/6")
+    }
+
+    // MARK: - K: Trackpad Edge Sliders accidental-touch & palm rejection model.
+
+    static func partK_edgeSliders() {
+        func contact(
+            id: Int32 = 1, x: Float, y: Float, size: Float = 1.0, major: Float = 8.0
+        ) -> TouchContact {
+            TouchContact(
+                id: id, state: .touching, x: x, y: y, vx: 0, vy: 0,
+                size: size, majorAxis: major, minorAxis: 6.0, density: 1.0)
         }
+
+        let cfg = EdgeSliderConfig()
+        let sm = EdgeSliderStateMachine()
+
+        _ = sm.process(frame: TouchFrame(timestamp: 1.0, contacts: [contact(x: 0.5, y: 0.3)]), secondsSinceKeystroke: 5.0, config: cfg)
+        let centerOut = sm.process(frame: TouchFrame(timestamp: 1.1, contacts: [contact(x: 0.5, y: 0.5)]), secondsSinceKeystroke: 5.0, config: cfg)
+        expect(!centerOut.isEngaged && centerOut.steps.isEmpty, "K1 center trackpad touch is rejected")
+
+        sm.reset()
+        _ = sm.process(frame: TouchFrame(timestamp: 2.0, contacts: [contact(x: 0.03, y: 0.4, size: 3.1, major: 19.0)]), secondsSinceKeystroke: 5.0, config: cfg)
+        let palmOut = sm.process(frame: TouchFrame(timestamp: 2.1, contacts: [contact(x: 0.03, y: 0.6, size: 3.1, major: 19.0)]), secondsSinceKeystroke: 5.0, config: cfg)
+        expect(!palmOut.isEngaged, "K2 palm / large contact ellipse on edge is rejected")
+
+        sm.reset()
+        _ = sm.process(frame: TouchFrame(timestamp: 3.0, contacts: [contact(x: 0.03, y: 0.4)]), secondsSinceKeystroke: 0.12, config: cfg)
+        let typeOut = sm.process(frame: TouchFrame(timestamp: 3.1, contacts: [contact(x: 0.03, y: 0.55)]), secondsSinceKeystroke: 0.22, config: cfg)
+        expect(!typeOut.isEngaged, "K3 edge touch during typing cooldown is rejected")
+
+        sm.reset()
+        _ = sm.process(frame: TouchFrame(timestamp: 4.0, contacts: [contact(x: 0.03, y: 0.04)]), secondsSinceKeystroke: 5.0, config: cfg)
+        let cornerOut = sm.process(frame: TouchFrame(timestamp: 4.1, contacts: [contact(x: 0.03, y: 0.20)]), secondsSinceKeystroke: 5.0, config: cfg)
+        expect(!cornerOut.isEngaged, "K4 bottom-corner touch is rejected")
+
+        sm.reset()
+        _ = sm.process(frame: TouchFrame(timestamp: 5.0, contacts: [contact(x: 0.03, y: 0.4)]), secondsSinceKeystroke: 5.0, config: cfg)
+        let driftOut = sm.process(frame: TouchFrame(timestamp: 5.08, contacts: [contact(x: 0.12, y: 0.48)]), secondsSinceKeystroke: 5.0, config: cfg)
+        expect(!driftOut.isEngaged, "K5 inward horizontal drift yields immediately to pointer")
+
+        sm.reset()
+        _ = sm.process(frame: TouchFrame(timestamp: 6.0, contacts: [contact(x: 0.03, y: 0.30)]), secondsSinceKeystroke: 5.0, config: cfg)
+        let engage = sm.process(frame: TouchFrame(timestamp: 6.08, contacts: [contact(x: 0.035, y: 0.36)]), secondsSinceKeystroke: 5.0, config: cfg)
+        expect(
+            engage.isEngaged && engage.steps == [EdgeSliderStep(function: .brightness, isUp: true)],
+            "K6 deliberate left-edge slide up engages brightness up")
+        let cont = sm.process(frame: TouchFrame(timestamp: 6.14, contacts: [contact(x: 0.035, y: 0.42)]), secondsSinceKeystroke: 5.0, config: cfg)
+        expect(
+            cont.isEngaged && cont.steps == [EdgeSliderStep(function: .brightness, isUp: true)],
+            "K7 continued slide emits additional brightness step")
+
+        let multi = sm.process(
+            frame: TouchFrame(timestamp: 6.18, contacts: [contact(id: 1, x: 0.035, y: 0.44), contact(id: 2, x: 0.4, y: 0.5)]),
+            secondsSinceKeystroke: 5.0, config: cfg)
+        expect(!multi.isEngaged && multi.steps.isEmpty, "K8 second finger immediately disengages edge slider")
+
+        // Trailing single finger on the edge after 2-finger contact must NOT re-engage until all lifted.
+        let trailing1 = sm.process(
+            frame: TouchFrame(timestamp: 6.22, contacts: [contact(id: 1, x: 0.035, y: 0.50)]),
+            secondsSinceKeystroke: 5.0, config: cfg)
+        let trailing2 = sm.process(
+            frame: TouchFrame(timestamp: 6.28, contacts: [contact(id: 1, x: 0.035, y: 0.58)]),
+            secondsSinceKeystroke: 5.0, config: cfg)
+        expect(!trailing1.isEngaged && !trailing2.isEngaged && trailing2.steps.isEmpty, "K10 trailing finger after 2-finger gesture stays rejected until all lifted")
+
+        sm.reset()
+        _ = sm.process(frame: TouchFrame(timestamp: 7.0, contacts: [contact(x: 0.97, y: 0.60)]), secondsSinceKeystroke: 5.0, config: cfg)
+        let volDown = sm.process(frame: TouchFrame(timestamp: 7.08, contacts: [contact(x: 0.965, y: 0.53)]), secondsSinceKeystroke: 5.0, config: cfg)
+        expect(
+            volDown.isEngaged && volDown.steps == [EdgeSliderStep(function: .volume, isUp: false)],
+            "K9 deliberate right-edge slide down emits volume down")
+    }
+
+    // MARK: - L: Battery paused state, fixed-size RingBuffer, and StatsConfig persistence.
+
+    static func partL_statsAndBattery() {
+        var paused = BatterySnapshot()
+        paused.isPresent = true
+        paused.externalConnected = true
+        paused.isCharging = false
+        paused.fullyCharged = false
+        paused.percent = 80
+        expect(paused.isChargingPaused, "L1 plugged in at 80% not charging is detected as paused")
+
+        var charging = paused
+        charging.isCharging = true
+        charging.minutesToFull = 72
+        expect(!charging.isChargingPaused && charging.shortTimeToFull == "1:12", "L2 actively charging formats time-to-full")
+
+        var onBat = paused
+        onBat.externalConnected = false
+        expect(!onBat.isChargingPaused, "L3 unplugged battery is not paused")
+
+        var ring = RingBuffer(capacity: 3)
+        ring.append(1); ring.append(2); ring.append(3); ring.append(4)
+        expect(ring.orderedValues() == [2, 3, 4], "L4 fixed-capacity ring buffer wraps in order with O(1) memory")
+
+        resetDefaults()
+        let store = SettingsStore()
+        var sc = store.statsConfig
+        sc.menuBarMode = .appIcon
+        sc.showDisk = false
+        sc.showGPU = false
+        sc.showSensors = false
+        store.setStatsConfig(sc)
+        let reloaded = SettingsStore().statsConfig
+        expect(
+            reloaded.menuBarMode == .appIcon && !reloaded.showDisk && !reloaded.showGPU && !reloaded.showSensors,
+            "L5 StatsConfig persists all modules across relaunch")
+
+        let gb: UInt64 = 1_073_741_824
+        let nominalPressure = TelemetryMath.memoryPressurePercent(
+            totalBytes: 24 * gb, wiredBytes: 3 * gb, compressedBytes: 3 * gb,
+            appBytes: 8 * gb, swapUsedBytes: 0, kernelPressureLevel: 1)
+        let critPressure = TelemetryMath.memoryPressurePercent(
+            totalBytes: 24 * gb, wiredBytes: 8 * gb, compressedBytes: 6 * gb,
+            appBytes: 8 * gb, swapUsedBytes: 2 * gb, kernelPressureLevel: 4)
+        expect(
+            nominalPressure > 20 && nominalPressure < 50 && critPressure >= 82,
+            "L6 memoryPressurePercent aligns with nominal vs critical kernel pressure")
+
+        expect(
+            TelemetryMath.formatUptime(9 * 3600 + 19 * 60) == "9 hours, 19 minutes"
+                && TelemetryMath.formatUptime(2 * 86400 + 3 * 3600) == "2 days, 3 hours"
+                && TelemetryMath.formatUptime(60) == "1 minute",
+            "L7 uptime formats cleanly")
+
+        let legacyJSON = #"{"menuBarMode":"battery","showCPU":true,"showDisk":false}"#.data(using: .utf8)!
+        let decoded = try? JSONDecoder().decode(StatsConfig.self, from: legacyJSON)
+        expect(
+            decoded?.showSensors == true && decoded?.showGPU == true && decoded?.showDisk == false,
+            "L8 legacy StatsConfig decodes cleanly with new Sensors/GPU defaults enabled")
+
+        let qExc = TelemetryMath.wifiQuality(rssi: -48, noise: -92)
+        let qGood = TelemetryMath.wifiQuality(rssi: -65, noise: -90)
+        let qFair = TelemetryMath.wifiQuality(rssi: -74, noise: -90)
+        let qWeak = TelemetryMath.wifiQuality(rssi: -84, noise: -92)
+        expect(
+            qExc.grade == .excellent && qExc.bars == 4 && qExc.snrDb == 44
+                && qGood.grade == .good && qGood.bars == 3
+                && qFair.grade == .fair && qFair.bars == 2
+                && qWeak.grade == .weak && qWeak.bars == 1,
+            "L9 Wi-Fi signal/noise grades accurately into Excellent/Good/Fair/Weak")
+
+        let nowTs: TimeInterval = 1_000_000
+        let pts: [BatteryHistoryPoint] = [
+            .init(timestamp: nowTs - 100_000, percent: 95, isCharging: false),
+            .init(timestamp: nowTs - 5_000, percent: 85, isCharging: false),
+            .init(timestamp: nowTs - 600, percent: 80, isCharging: false),
+        ]
+        let oneHr = TelemetryMath.filterBatteryHistory(pts, range: .oneHour, now: nowTs)
+        let sevenDay = TelemetryMath.filterBatteryHistory(pts, range: .sevenDays, now: nowTs)
+        expect(
+            oneHr.count == 2 && oneHr.first?.percent == 85 && sevenDay.count == 3,
+            "L10 battery charge history filters cleanly by timeframe with anchor interpolation")
+
+        expect(
+            TelemetryMath.autoPercentCeiling(for: [8, 14, 16]) == 25
+                && TelemetryMath.autoPercentCeiling(for: [12, 28, 30]) == 40
+                && TelemetryMath.autoPercentCeiling(for: [10, 75, 80]) == 100,
+            "L11 CPU chart auto-scaling prevents flat low-load sparklines")
+    }
+
+    // MARK: - M: Version comparison & auto-update preference persistence.
+
+    static func partM_updates() {
+        expect(VersionComparator.isVersion("v1.2", newerThan: "1.1"), "M1 v1.2 > 1.1")
+        expect(VersionComparator.isVersion("1.10", newerThan: "1.2"), "M2 1.10 > 1.2 (numeric semver)")
+        expect(VersionComparator.isVersion("1.1.1", newerThan: "1.1"), "M3 1.1.1 > 1.1")
+        expect(!VersionComparator.isVersion("v1.1", newerThan: "1.1"), "M4 equal version is not newer")
+        expect(!VersionComparator.isVersion("1.0.9", newerThan: "1.1"), "M5 1.0.9 is not newer than 1.1")
+
+        resetDefaults()
+        let fresh = SettingsStore()
+        expect(fresh.autoCheckUpdates == true, "M6 auto-check updates defaults to on")
+        fresh.setAutoCheckUpdates(false)
+        let reloaded = SettingsStore()
+        expect(reloaded.autoCheckUpdates == false, "M7 auto-check updates off survives reload")
     }
 }

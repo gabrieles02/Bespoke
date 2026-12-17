@@ -1,201 +1,450 @@
 import AppKit
 @preconcurrency import ApplicationServices
 
+private let hoverMouseMask: CGEventMask =
+    (1 << CGEventType.mouseMoved.rawValue)
+    | (1 << CGEventType.leftMouseDragged.rawValue)
+    | (1 << CGEventType.rightMouseDragged.rawValue)
+    | (1 << CGEventType.otherMouseDragged.rawValue)
+
 /// Raises and focuses the window under the cursor after the configured delay.
 ///
-/// Uses Accessibility hit-testing and `NSEvent` monitors — never a CGEvent tap —
-/// so hidutil writes from remaps cannot deadlock inside a tap callback.
+/// Receives mouse movement straight from `UnifiedEventTap` off the main thread
+/// (zero AppKit `NSEvent` monitors, zero 120 Hz main-thread wakeups) and runs
+/// throttled AX hit-testing on a dedicated serial queue with short timeouts.
 @MainActor
 final class HoverActivation {
     private let store: SettingsStore
-    private let systemWide = AXUIElementCreateSystemWide()
-    private var globalMonitor: Any?
-    private var localMonitor: Any?
-    private var grantTimer: Timer?
-    private var pending: DispatchWorkItem?
-    private var pendingTarget: Target?
-    private var lastPoint = CGPoint.zero
-    private var spaceObserver: NSObjectProtocol?
-
-    private static let mouseMask: NSEvent.EventTypeMask = [
-        .mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged,
-    ]
-    private static let chromeOwners: Set<String> = [
-        "Dock", "Window Server", "Control Center", "Control Centre",
-        "Notification Center", "Notification Centre", "SystemUIServer",
-        "Spotlight", "Text Input Menu", "Control Strip",
-    ]
+    private let worker = HoverWorker()
+    private var observers: [NSObjectProtocol] = []
 
     init(store: SettingsStore) {
         self.store = store
         store.onHoverChange = { [weak self] in self?.apply() }
-        spaceObserver = NSWorkspace.shared.notificationCenter.addObserver(
-            forName: NSWorkspace.activeSpaceDidChangeNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor [weak self] in self?.cancelPending() }
-        }
         apply()
     }
 
+    func stop() {
+        removeObservers()
+        UnifiedEventTap.shared.removeSlot(.hover)
+        worker.configure(enabled: false, delayMs: 100)
+    }
+
     func apply() {
-        let want = store.hoverActivationEnabled && Permissions.isAccessibilityTrusted()
+        let enabled = store.hoverActivationEnabled
+        let delayMs = store.hoverActivationDelayMs
+        let trusted = AccessibilityMonitor.shared.isTrusted
+        let want = enabled && trusted
+        worker.configure(enabled: want, delayMs: delayMs)
+
         if want {
-            startMonitors()
-            stopGrantTimer()
+            installObservers()
+            let worker = self.worker
+            UnifiedEventTap.shared.setSlot(
+                .hover,
+                mask: hoverMouseMask,
+                handler: { type, event in
+                    if type != .mouseMoved {
+                        worker.cancelPending()
+                        return .pass
+                    }
+                    if ShortcutCaptureSession.isRecordingAnywhereAtomic {
+                        worker.cancelPending()
+                        return .pass
+                    }
+                    worker.noteCursor(at: event.location)
+                    return .pass
+                },
+                onDisabled: { worker.cancelPending() }
+            )
         } else {
-            stopMonitors()
-            if store.hoverActivationEnabled {
-                startGrantTimer()
+            removeObservers()
+            UnifiedEventTap.shared.removeSlot(.hover)
+        }
+    }
+
+    private func installObservers() {
+        guard observers.isEmpty else { return }
+        let center = NSWorkspace.shared.notificationCenter
+        let spaceObs = center.addObserver(
+            forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.worker.invalidateFocusAndCancel() }
+        }
+        let appObs = center.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.worker.invalidateFocusedCache() }
+        }
+        observers = [spaceObs, appObs]
+    }
+
+    private func removeObservers() {
+        guard !observers.isEmpty else { return }
+        let center = NSWorkspace.shared.notificationCenter
+        for obs in observers { center.removeObserver(obs) }
+        observers.removeAll()
+    }
+}
+
+// MARK: - Background AX Worker
+
+private final class HoverWorker: @unchecked Sendable {
+    private let queue = DispatchQueue(label: "com.bespoke.app.hover", qos: .userInteractive)
+    private let systemWide: AXUIElement
+    private let selfPID = ProcessInfo.processInfo.processIdentifier
+
+    private var enabled = false
+    private var delayMs = 100
+    private let stateLock = UnfairLock()
+    private var _enabled = false
+    private var _latestPoint = CGPoint.zero
+    private var _probeScheduled = false
+    private var _hasPending = false
+
+    private var lastPoint = CGPoint.zero
+    private var lastProbeTime: CFAbsoluteTime = 0
+    private var pendingRaise: DispatchWorkItem?
+    private var pendingTarget: Target?
+
+    /// Short-lived cache of the currently focused window so moving around inside the
+    /// active window (the common case) skips expensive cross-process AX IPC.
+    private var cachedFocused: Target?
+    private var cachedFocusedTime: CFAbsoluteTime = 0
+
+    private static let minProbeInterval: CFAbsoluteTime = 0.035  // ~28 Hz max
+    private static let focusedCacheTTL: CFAbsoluteTime = 1.5
+    private static let popUpMenuLevel = Int(CGWindowLevelForKey(.popUpMenuWindow))
+    private static let chromeOwners: Set<String> = [
+        "Dock", "Window Server", "WindowManager", "Control Center", "Control Centre",
+        "Notification Center", "Notification Centre", "SystemUIServer",
+        "Spotlight", "Text Input Menu", "Control Strip",
+    ]
+
+    init() {
+        let sys = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(sys, 0.15)
+        self.systemWide = sys
+    }
+
+    func configure(enabled: Bool, delayMs: Int) {
+        stateLock.withLock { _enabled = enabled }
+        queue.async { [self] in
+            self.enabled = enabled
+            self.delayMs = delayMs
+            if !enabled { cancelPendingLocked() }
+        }
+    }
+
+    func cancelPending() {
+        let has = stateLock.withLock { _hasPending }
+        guard has else { return }
+        queue.async { [self] in cancelPendingLocked() }
+    }
+
+    func invalidateFocusedCache() {
+        queue.async { [self] in
+            cachedFocused = nil
+            cachedFocusedTime = 0
+        }
+    }
+
+    func invalidateFocusAndCancel() {
+        queue.async { [self] in
+            cachedFocused = nil
+            cachedFocusedTime = 0
+            cancelPendingLocked()
+        }
+    }
+
+    /// Zero-dispatch fast-path on the 120–1000 Hz `UnifiedEventTap` thread:
+    /// stores the latest cursor coordinate under `stateLock` and only wakes `queue`
+    /// when no probe is already in flight (<= 28 Hz max instead of 1000 Hz).
+    func noteCursor(at point: CGPoint) {
+        let shouldDispatch: Bool = stateLock.withLock {
+            guard _enabled else { return false }
+            _latestPoint = point
+            if _probeScheduled { return false }
+            _probeScheduled = true
+            return true
+        }
+        guard shouldDispatch else { return }
+        queue.async { [self] in
+            let now = CFAbsoluteTimeGetCurrent()
+            let remaining = Self.minProbeInterval - (now - lastProbeTime)
+            if remaining <= 0 {
+                stateLock.withLock { _probeScheduled = false }
+                probeLocked()
             } else {
-                stopGrantTimer()
+                queue.asyncAfter(deadline: .now() + remaining) { [weak self] in
+                    guard let self else { return }
+                    self.stateLock.withLock { self._probeScheduled = false }
+                    self.probeLocked()
+                }
             }
         }
     }
 
-    // MARK: - Monitors
-
-    private func startMonitors() {
-        guard globalMonitor == nil else { return }
-        globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: Self.mouseMask) {
-            [weak self] _ in
-            Task { @MainActor [weak self] in self?.consider() }
-        }
-        localMonitor = NSEvent.addLocalMonitorForEvents(matching: Self.mouseMask) {
-            [weak self] event in
-            Task { @MainActor [weak self] in self?.consider() }
-            return event
-        }
+    private func cancelPendingLocked() {
+        pendingRaise?.cancel()
+        pendingRaise = nil
+        pendingTarget = nil
+        stateLock.withLock { _hasPending = false }
     }
 
-    private func stopMonitors() {
-        if let globalMonitor { NSEvent.removeMonitor(globalMonitor) }
-        if let localMonitor { NSEvent.removeMonitor(localMonitor) }
-        globalMonitor = nil
-        localMonitor = nil
-        cancelPending()
+    private static func anyMouseButtonPressed() -> Bool {
+        CGEventSource.buttonState(.combinedSessionState, button: .left)
+            || CGEventSource.buttonState(.combinedSessionState, button: .right)
+            || CGEventSource.buttonState(.combinedSessionState, button: .center)
     }
 
-    private func startGrantTimer() {
-        guard grantTimer == nil else { return }
-        grantTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) {
-            [weak self] _ in
-            Task { @MainActor [weak self] in self?.apply() }
+    private func probeLocked() {
+        guard enabled else {
+            cancelPendingLocked()
+            return
         }
+        if ShortcutCaptureSession.isRecordingAnywhereAtomic || Self.anyMouseButtonPressed() {
+            cancelPendingLocked()
+            return
+        }
+
+        lastProbeTime = CFAbsoluteTimeGetCurrent()
+        let rawPoint = stateLock.withLock { _latestPoint }
+        var point = rawPoint
+        let dx = rawPoint.x - lastPoint.x
+        let dy = rawPoint.y - lastPoint.y
+        if abs(dx) > 0.5 { point.x += dx > 0 ? 3 : -3 }
+        if abs(dy) > 0.5 { point.y += dy > 0 ? 3 : -3 }
+        lastPoint = rawPoint
+
+        // Single CGWindowList inspection: checks for open menus, Bespoke's own Settings
+        // window (handled via AppKit on main, never via background AX), and fast-path
+        // hit on the already-focused topmost window.
+        switch inspectWindowStack(at: point, rawPoint: rawPoint) {
+        case .blockedByMenu:
+            cancelPendingLocked()
+            return
+        case .ownWindow(let wid, let bounds):
+            scheduleOwnWindowLocked(windowID: wid, bounds: bounds)
+            return
+        case .alreadyFocusedTopmost:
+            cancelPendingLocked()
+            return
+        case .other:
+            break
+        }
+
+        guard let resolved = resolveTarget(at: point) else {
+            cancelPendingLocked()
+            return
+        }
+        if resolved.target.pid == selfPID {
+            cancelPendingLocked()
+            return
+        }
+        if isBarelyOnScreen(resolved.target.bounds, at: point) {
+            cancelPendingLocked()
+            return
+        }
+
+        if let focused = focusedTargetCached() {
+            if focused.sameWindow(as: resolved.target) {
+                cancelPendingLocked()
+                return
+            }
+            if contained(focused.bounds, in: resolved.target.bounds) {
+                cancelPendingLocked()
+                return
+            }
+        }
+
+        scheduleLocked(resolved.target, window: resolved.window)
     }
 
-    private func stopGrantTimer() {
-        grantTimer?.invalidate()
-        grantTimer = nil
+    private enum StackInspection {
+        case blockedByMenu
+        case ownWindow(CGWindowID, CGRect)
+        case alreadyFocusedTopmost
+        case other
     }
 
-    // MARK: - Tick
+    private func inspectWindowStack(at point: CGPoint, rawPoint: CGPoint) -> StackInspection {
+        guard
+            let list = CGWindowListCopyWindowInfo(
+                [.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+                as? [[String: Any]]
+        else { return .other }
 
-    private func consider() {
-        guard store.hoverActivationEnabled, Permissions.isAccessibilityTrusted() else {
-            apply()
-            return
-        }
-        if ShortcutCaptureSession.isRecordingAnywhere {
-            cancelPending()
-            return
-        }
-        if NSEvent.pressedMouseButtons != 0 {
-            cancelPending()
-            return
+        var topmostLayer0: (pid: pid_t, wid: CGWindowID, bounds: CGRect)?
+
+        for info in list {
+            guard let layer = info[kCGWindowLayer as String] as? Int else { continue }
+            let isMenuLayer = (layer >= Self.popUpMenuLevel && layer <= Self.popUpMenuLevel + 2)
+            guard isMenuLayer || layer == 0 else { continue }
+            if let alpha = info[kCGWindowAlpha as String] as? Double, alpha < 0.05 { continue }
+            guard
+                let boundsDict = info[kCGWindowBounds as String] as? [String: Any],
+                let bounds = CGRect(dictionaryRepresentation: boundsDict as CFDictionary),
+                bounds.width >= 20, bounds.height >= 20
+            else { continue }
+
+            if isMenuLayer {
+                return .blockedByMenu
+            }
+
+            if bounds.contains(point) {
+                if let owner = info[kCGWindowOwnerName as String] as? String,
+                    Self.chromeOwners.contains(owner)
+                {
+                    continue
+                }
+                if let pid = info[kCGWindowOwnerPID as String] as? pid_t {
+                    let wid = (info[kCGWindowNumber as String] as? NSNumber)?.uint32Value ?? 0
+                    topmostLayer0 = (pid, wid, bounds)
+                    break  // list is front-to-back; no popup menu can exist behind layer 0
+                }
+            }
         }
 
-        guard let event = CGEvent(source: nil) else { return }
-        var point = event.location
-        let moved = hypot(point.x - lastPoint.x, point.y - lastPoint.y)
-        // macOS 12+ puts a 3px transparent frame around windows; a visual edge
-        // is still inside the neighbour. Nudge further along the movement.
-        if moved > 0.5 {
-            let dx = point.x - lastPoint.x
-            let dy = point.y - lastPoint.y
-            point.x += dx > 0 ? 3 : -3
-            point.y += dy > 0 ? 3 : -3
+        if let top = topmostLayer0 {
+            if let focused = cachedFocused,
+                (CFAbsoluteTimeGetCurrent() - cachedFocusedTime) < Self.focusedCacheTTL,
+                focused.pid == top.pid,
+                top.wid != 0,
+                focused.windowID == top.wid
+            {
+                return .alreadyFocusedTopmost
+            }
+            if top.pid == selfPID {
+                if top.bounds.contains(rawPoint) {
+                    return .ownWindow(top.wid, top.bounds)
+                }
+                return .blockedByMenu  // nudged point clipped our own window edge
+            }
         }
-        lastPoint = event.location
-
-        guard let window = raisableWindow(at: point), let target = Target(window) else {
-            cancelPending()
-            return
-        }
-        if target.isDesktopOrigin || target.isBarelyOnScreen(at: point) {
-            cancelPending()
-            return
-        }
-        if let focused = focusedWindow(), Target(focused) == target {
-            cancelPending()
-            return
-        }
-        if let focused = focusedWindow(), contained(focused, in: window) {
-            cancelPending()
-            return
-        }
-        schedule(target, window: window)
+        return .other
     }
 
-    private func schedule(_ target: Target, window: AXUIElement) {
-        if pendingTarget == target { return }
-        cancelPending()
+    private func scheduleOwnWindowLocked(windowID: CGWindowID, bounds: CGRect) {
+        let target = Target(pid: selfPID, windowID: windowID, bounds: bounds)
+        if let pending = pendingTarget, pending.sameWindow(as: target) { return }
+        cancelPendingLocked()
         pendingTarget = target
-        let delayMs = store.hoverActivationDelay.milliseconds
+        stateLock.withLock { _hasPending = true }
+        let capturedDelay = delayMs
         let work = DispatchWorkItem { [weak self] in
-            self?.raise(window, target: target)
+            guard let self else { return }
+            self.pendingRaise = nil
+            self.pendingTarget = nil
+            self.stateLock.withLock { self._hasPending = false }
+            guard self.enabled else { return }
+            if ShortcutCaptureSession.isRecordingAnywhereAtomic || Self.anyMouseButtonPressed() {
+                return
+            }
+            // Cache own window as focused so moving inside Bespoke Settings doesn't re-wake main every 35 ms.
+            self.cachedFocused = target
+            self.cachedFocusedTime = CFAbsoluteTimeGetCurrent()
+            DispatchQueue.main.async {
+                let targetNum = Int(windowID)
+                guard let nsWin = NSApp.windows.first(where: {
+                    $0.isVisible && $0.windowNumber > 0 && $0.windowNumber == targetNum
+                }) else { return }
+                guard !(nsWin.isKeyWindow && NSApp.isActive) else { return }
+                nsWin.makeKeyAndOrderFront(nil)
+                NSApp.activate(ignoringOtherApps: true)
+            }
         }
-        pending = work
-        let delay = DispatchTimeInterval.milliseconds(delayMs)
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+        pendingRaise = work
+        if capturedDelay <= 0 {
+            queue.async(execute: work)
+        } else {
+            queue.asyncAfter(deadline: .now() + .milliseconds(capturedDelay), execute: work)
+        }
     }
 
-    private func raise(_ window: AXUIElement, target: Target) {
-        pending = nil
+    private func scheduleLocked(_ target: Target, window: AXUIElement?) {
+        if let pending = pendingTarget, pending.sameWindow(as: target) { return }
+        cancelPendingLocked()
+        pendingTarget = target
+        stateLock.withLock { _hasPending = true }
+        let capturedDelay = delayMs
+        let work = DispatchWorkItem { [weak self] in
+            self?.raiseLocked(window, target: target)
+        }
+        pendingRaise = work
+        if capturedDelay <= 0 {
+            queue.async(execute: work)
+        } else {
+            queue.asyncAfter(deadline: .now() + .milliseconds(capturedDelay), execute: work)
+        }
+    }
+
+    private func raiseLocked(_ window: AXUIElement?, target: Target) {
+        pendingRaise = nil
         pendingTarget = nil
-        guard store.hoverActivationEnabled else { return }
-        guard Target(window) == target else { return }
-        guard AXUIElementPerformAction(window, kAXRaiseAction as CFString) == .success else { return }
-        activate(pid: target.pid)
-    }
+        stateLock.withLock { _hasPending = false }
+        guard enabled, target.pid != selfPID else { return }
+        if ShortcutCaptureSession.isRecordingAnywhereAtomic || Self.anyMouseButtonPressed() {
+            return
+        }
+        guard let currentLoc = CGEvent(source: nil)?.location,
+            target.bounds.insetBy(dx: -4, dy: -4).contains(currentLoc)
+        else { return }
 
-    private func activate(pid: pid_t) {
-        guard let app = NSRunningApplication(processIdentifier: pid) else { return }
-        _ = app.activate()
-    }
-
-    private func cancelPending() {
-        pending?.cancel()
-        pending = nil
-        pendingTarget = nil
+        if let window {
+            AXUIElementSetMessagingTimeout(window, 0.2)
+            if let current = makeTarget(from: window), !current.sameWindow(as: target) { return }
+            _ = AXUIElementSetAttributeValue(
+                window, kAXMainAttribute as CFString, kCFBooleanTrue)
+            let raised = AXUIElementPerformAction(window, kAXRaiseAction as CFString)
+            guard raised == .success || raised == .actionUnsupported else { return }
+        }
+        cachedFocused = target
+        cachedFocusedTime = CFAbsoluteTimeGetCurrent()
+        let pid = target.pid
+        DispatchQueue.main.async {
+            NSRunningApplication(processIdentifier: pid)?.activate()
+        }
     }
 
     // MARK: - Hit testing
 
-    private func raisableWindow(at point: CGPoint) -> AXUIElement? {
+    private struct Resolved {
+        var target: Target
+        var window: AXUIElement?
+    }
+
+    private func resolveTarget(at point: CGPoint) -> Resolved? {
         var element: AXUIElement?
         let error = AXUIElementCopyElementAtPosition(
             systemWide, Float(point.x), Float(point.y), &element)
         if let element, let window = walkToWindow(element, depth: 0) {
-            return window
+            guard !isDesktopWindow(window), let target = makeTarget(from: window) else {
+                return nil
+            }
+            return Resolved(target: target, window: window)
         }
         switch error {
         case .success, .attributeUnsupported, .failure, .apiDisabled:
             return nil
         default:
-            return fallbackWindow(at: point)
+            return fallbackTarget(at: point)
         }
     }
 
     private func walkToWindow(_ element: AXUIElement, depth: Int) -> AXUIElement? {
         guard depth < 20 else { return nil }
-        let role = axString(element, kAXRoleAttribute as CFString)
+        let role = AXHelpers.string(element, kAXRoleAttribute as CFString)
         if role == (kAXDockItemRole as String)
             || role == (kAXMenuRole as String)
             || role == (kAXMenuItemRole as String)
             || role == (kAXMenuBarRole as String)
             || role == (kAXMenuBarItemRole as String)
+        {
+            return nil
+        }
+        if role == (kAXScrollAreaRole as String),
+            AXHelpers.string(element, kAXSubroleAttribute as CFString) == "AXDesktop"
         {
             return nil
         }
@@ -205,31 +454,15 @@ final class HoverActivation {
         {
             return element
         }
-        var parent: AnyObject?
-        if AXUIElementCopyAttributeValue(
-            element, kAXParentAttribute as CFString, &parent) == .success,
-            let parent = parent
+        if let parent = AXHelpers.element(element, kAXParentAttribute as CFString),
+            let window = walkToWindow(parent, depth: depth + 1)
         {
-            let parentEl = parent as! AXUIElement
-            if let window = walkToWindow(parentEl, depth: depth + 1) {
-                return window
-            }
-        }
-        var windowAttr: AnyObject?
-        if AXUIElementCopyAttributeValue(
-            element, kAXWindowAttribute as CFString, &windowAttr) == .success,
-            let windowAttr
-        {
-            let window: AXUIElement = windowAttr as! AXUIElement
             return window
         }
-        if role == (kAXApplicationRole as String) {
-            return fallbackWindow(at: lastPoint)
-        }
-        return nil
+        return AXHelpers.element(element, kAXWindowAttribute as CFString)
     }
 
-    private func fallbackWindow(at point: CGPoint) -> AXUIElement? {
+    private func fallbackTarget(at point: CGPoint) -> Resolved? {
         guard
             let list = CGWindowListCopyWindowInfo(
                 [.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
@@ -237,9 +470,7 @@ final class HoverActivation {
         else { return nil }
         for info in list {
             guard (info[kCGWindowLayer as String] as? Int) == 0 else { continue }
-            if let alpha = info[kCGWindowAlpha as String] as? Double, alpha < 0.05 {
-                continue
-            }
+            if let alpha = info[kCGWindowAlpha as String] as? Double, alpha < 0.05 { continue }
             if let owner = info[kCGWindowOwnerName as String] as? String,
                 Self.chromeOwners.contains(owner)
             {
@@ -248,141 +479,109 @@ final class HoverActivation {
             guard
                 let boundsDict = info[kCGWindowBounds as String] as? [String: Any],
                 let bounds = CGRect(dictionaryRepresentation: boundsDict as CFDictionary),
-                bounds.contains(point)
+                bounds.width >= 20, bounds.height >= 20,
+                bounds.contains(point),
+                let pid = info[kCGWindowOwnerPID as String] as? pid_t,
+                pid != selfPID
             else { continue }
-            guard let pid = info[kCGWindowOwnerPID as String] as? pid_t else { continue }
+
+            let cgWindowID = (info[kCGWindowNumber as String] as? NSNumber)?.uint32Value ?? 0
             let app = AXUIElementCreateApplication(pid)
+            AXUIElementSetMessagingTimeout(app, 0.12)
             var windowsObj: AnyObject?
-            guard
-                AXUIElementCopyAttributeValue(
-                    app, kAXWindowsAttribute as CFString, &windowsObj) == .success,
+            if AXUIElementCopyAttributeValue(
+                app, kAXWindowsAttribute as CFString, &windowsObj) == .success,
                 let windows = windowsObj as? [AXUIElement]
-            else {
-                activate(pid: pid)
-                return nil
-            }
-            for window in windows {
-                guard let frame = axFrame(window) else { continue }
-                if abs(frame.origin.x - bounds.origin.x) < 8,
-                    abs(frame.origin.y - bounds.origin.y) < 8,
-                    abs(frame.width - bounds.width) < 16,
-                    abs(frame.height - bounds.height) < 16
+            {
+                if cgWindowID != 0,
+                    let matched = windows.first(where: { AXHelpers.windowID(of: $0) == cgWindowID }),
+                    let target = makeTarget(from: matched)
                 {
-                    return window
+                    return Resolved(target: target, window: matched)
+                }
+                for window in windows {
+                    guard let frame = AXHelpers.frame(of: window) else { continue }
+                    if abs(frame.origin.x - bounds.origin.x) < 8,
+                        abs(frame.origin.y - bounds.origin.y) < 8,
+                        abs(frame.width - bounds.width) < 16,
+                        abs(frame.height - bounds.height) < 16,
+                        let target = makeTarget(from: window)
+                    {
+                        return Resolved(target: target, window: window)
+                    }
                 }
             }
-            activate(pid: pid)
-            return nil
+            return Resolved(
+                target: Target(pid: pid, windowID: cgWindowID, bounds: bounds), window: nil)
         }
         return nil
     }
 
-    private func focusedWindow() -> AXUIElement? {
-        var appObj: AnyObject?
-        guard
-            AXUIElementCopyAttributeValue(
-                systemWide, kAXFocusedApplicationAttribute as CFString, &appObj) == .success,
-            let appObj
+    private func focusedTargetCached() -> Target? {
+        let now = CFAbsoluteTimeGetCurrent()
+        if let cached = cachedFocused, (now - cachedFocusedTime) < Self.focusedCacheTTL {
+            return cached
+        }
+        guard let app = AXHelpers.element(systemWide, kAXFocusedApplicationAttribute as CFString)
         else { return nil }
-        let app: AXUIElement = appObj as! AXUIElement
-        var windowObj: AnyObject?
-        guard
-            AXUIElementCopyAttributeValue(
-                app, kAXFocusedWindowAttribute as CFString, &windowObj) == .success,
-            let windowObj
-        else { return nil }
-        let window: AXUIElement = windowObj as! AXUIElement
-        return window
-    }
-
-    private func contained(_ inner: AXUIElement, in outer: AXUIElement) -> Bool {
-        guard let a = axFrame(inner), let b = axFrame(outer) else { return false }
-        return a.minX > b.minX && a.minY > b.minY && a.maxX < b.maxX && a.maxY < b.maxY
-    }
-
-    private func axString(_ element: AXUIElement, _ attribute: CFString) -> String? {
-        var value: AnyObject?
-        guard AXUIElementCopyAttributeValue(element, attribute, &value) == .success else {
+        var focusedPID: pid_t = 0
+        if AXUIElementGetPid(app, &focusedPID) == .success, focusedPID == selfPID {
             return nil
         }
-        return value as? String
+        AXUIElementSetMessagingTimeout(app, 0.12)
+        guard let window = AXHelpers.element(app, kAXFocusedWindowAttribute as CFString),
+            let target = makeTarget(from: window)
+        else { return nil }
+        cachedFocused = target
+        cachedFocusedTime = now
+        return target
     }
 
-    private func axFrame(_ element: AXUIElement) -> CGRect? {
-        var posObj: AnyObject?
-        var sizeObj: AnyObject?
-        guard
-            AXUIElementCopyAttributeValue(
-                element, kAXPositionAttribute as CFString, &posObj) == .success,
-            AXUIElementCopyAttributeValue(
-                element, kAXSizeAttribute as CFString, &sizeObj) == .success,
-            let posVal = posObj, let sizeVal = sizeObj
-        else { return nil }
-        var origin = CGPoint.zero
-        var size = CGSize.zero
-        guard AXValueGetValue(posVal as! AXValue, .cgPoint, &origin),
-            AXValueGetValue(sizeVal as! AXValue, .cgSize, &size)
-        else { return nil }
-        return CGRect(origin: origin, size: size)
+    private func isDesktopWindow(_ window: AXUIElement) -> Bool {
+        if AXHelpers.string(window, kAXSubroleAttribute as CFString) == "AXDesktop" { return true }
+        let wid = AXHelpers.windowID(of: window)
+        if wid != 0,
+            let list = CGWindowListCopyWindowInfo([.optionIncludingWindow], wid)
+                as? [[String: Any]],
+            let layer = list.first?[kCGWindowLayer as String] as? Int,
+            layer < 0
+        {
+            return true
+        }
+        return false
     }
 
-    private struct Target: Equatable {
+    private func contained(_ inner: CGRect, in outer: CGRect) -> Bool {
+        inner.minX > outer.minX && inner.minY > outer.minY
+            && inner.maxX < outer.maxX && inner.maxY < outer.maxY
+    }
+
+    private func isBarelyOnScreen(_ windowRect: CGRect, at point: CGPoint) -> Bool {
+        guard let displayID = DisplayHelpers.display(at: point) else { return true }
+        let visible = CGDisplayBounds(displayID).intersection(windowRect)
+        return visible.isNull || visible.width < 4 || visible.height < 4
+    }
+
+    private func makeTarget(from window: AXUIElement) -> Target? {
+        var pid: pid_t = 0
+        guard AXUIElementGetPid(window, &pid) == .success,
+            let frame = AXHelpers.frame(of: window)
+        else { return nil }
+        return Target(pid: pid, windowID: AXHelpers.windowID(of: window), bounds: frame)
+    }
+
+    private struct Target {
         var pid: pid_t
-        var x: Int
-        var y: Int
-        var w: Int
-        var h: Int
+        var windowID: CGWindowID
+        var bounds: CGRect
 
-        init?(_ window: AXUIElement) {
-            var pid: pid_t = 0
-            guard AXUIElementGetPid(window, &pid) == .success else { return nil }
-            var posObj: AnyObject?
-            var sizeObj: AnyObject?
-            guard
-                AXUIElementCopyAttributeValue(
-                    window, kAXPositionAttribute as CFString, &posObj) == .success,
-                AXUIElementCopyAttributeValue(
-                    window, kAXSizeAttribute as CFString, &sizeObj) == .success,
-                let posVal = posObj, let sizeVal = sizeObj
-            else { return nil }
-            var origin = CGPoint.zero
-            var size = CGSize.zero
-            guard AXValueGetValue(posVal as! AXValue, .cgPoint, &origin),
-                AXValueGetValue(sizeVal as! AXValue, .cgSize, &size)
-            else { return nil }
-            self.pid = pid
-            self.x = Int(origin.x.rounded())
-            self.y = Int(origin.y.rounded())
-            self.w = Int(size.width.rounded())
-            self.h = Int(size.height.rounded())
-        }
-
-        var isDesktopOrigin: Bool {
-            guard let primary = NSScreen.screens.first else { return false }
-            var origin = CGPoint(x: primary.frame.minX, y: 0)
-            for screen in NSScreen.screens {
-                let axY = primary.frame.maxY - screen.frame.maxY
-                origin.x = min(origin.x, screen.frame.minX)
-                origin.y = min(origin.y, axY)
-            }
-            return abs(Double(x) - origin.x) < 1.5 && abs(Double(y) - origin.y) < 1.5
-        }
-
-        func isBarelyOnScreen(at point: CGPoint) -> Bool {
-            guard let screen = NSScreen.screens.first(where: { screen in
-                let origin = CGPoint(
-                    x: screen.frame.minX,
-                    y: (NSScreen.screens.first?.frame.maxY ?? 0) - screen.frame.maxY)
-                let rect = CGRect(origin: origin, size: screen.frame.size)
-                return rect.contains(point)
-            }) else { return true }
-            let origin = CGPoint(
-                x: screen.frame.minX,
-                y: (NSScreen.screens.first?.frame.maxY ?? 0) - screen.frame.maxY)
-            let screenRect = CGRect(origin: origin, size: screen.frame.size)
-            let windowRect = CGRect(x: x, y: y, width: w, height: h)
-            let visible = screenRect.intersection(windowRect)
-            return visible.width < 4 || visible.height < 4
+        func sameWindow(as other: Target) -> Bool {
+            if pid != other.pid { return false }
+            if windowID != 0 && other.windowID != 0 { return windowID == other.windowID }
+            return Int(bounds.origin.x.rounded()) == Int(other.bounds.origin.x.rounded())
+                && Int(bounds.origin.y.rounded()) == Int(other.bounds.origin.y.rounded())
+                && Int(bounds.width.rounded()) == Int(other.bounds.width.rounded())
+                && Int(bounds.height.rounded()) == Int(other.bounds.height.rounded())
         }
     }
 }

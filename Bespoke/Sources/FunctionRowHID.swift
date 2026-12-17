@@ -1,23 +1,29 @@
 import Foundation
+import IOKit
 
-/// Resolves the Spotlight / Dictation HID usages for this keyboard, then remaps them.
+/// Resolves the Spotlight / Dictation / DND HID usages for this keyboard directly from IOKit.
 @MainActor
 enum FunctionRowHID {
     private static var cachedMap: String?
+    private static var hasLoaded = false
 
-    /// Off-main `ioreg`. Never call `waitUntilExit` on the main thread — that nested run
-    /// loop freezes launch and Spotlight reopen.
+    /// Loads `FnFunctionUsageMap` via IOKit off-main (sub-millisecond) and notifies on main.
     static func preload(then onMain: @escaping @MainActor () -> Void) {
-        Task.detached(priority: .utility) {
+        Task.detached(priority: .userInitiated) {
             let map = loadMap()
             await MainActor.run {
                 cachedMap = map
+                hasLoaded = true
                 onMain()
             }
         }
     }
 
     static func usage(for key: FunctionRowKey) -> UInt64 {
+        if !hasLoaded {
+            cachedMap = loadMap()
+            hasLoaded = true
+        }
         if let map = cachedMap,
             let usage = FnFunctionUsageMap.hidutilUsage(
                 forKeyboardUsage: key.keyboardUsage, map: map)
@@ -27,35 +33,33 @@ enum FunctionRowHID {
         return key.fallbackHidutilUsage
     }
 
-    /// Live `ioreg` drain. Tests call this so a wait-first deadlock cannot land.
+    /// Reads `FnFunctionUsageMap` directly from IORegistry (`AppleHIDKeyboardEventDriverV2`),
+    /// avoiding any `/usr/sbin/ioreg` subprocess spawn or pipe deadlock.
     nonisolated static func loadMap() -> String? {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/sbin/ioreg")
-        process.arguments = ["-r", "-c", "AppleHIDKeyboardEventDriverV2"]
-        let pipe = Pipe()
-        process.standardOutput = pipe
-        process.standardError = FileHandle.nullDevice
-        do {
-            try process.run()
-        } catch {
-            NSLog("Bespoke: ioreg function-row map failed: %@", error.localizedDescription)
-            return nil
-        }
-        // Drain before waitUntilExit. This dump is ~90KB and the pipe is ~64KB,
-        // so waiting first deadlocks ioreg in write() for the life of the app.
-        let killer = DispatchWorkItem {
-            if process.isRunning { process.terminate() }
-        }
-        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 2, execute: killer)
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        killer.cancel()
-        if process.isRunning { process.waitUntilExit() }
-        guard process.terminationStatus == 0,
-            let text = String(data: data, encoding: .utf8)
+        var iterator: io_iterator_t = 0
+        guard
+            IOServiceGetMatchingServices(
+                kIOMainPortDefault,
+                IOServiceMatching("AppleHIDKeyboardEventDriverV2"),
+                &iterator
+            ) == KERN_SUCCESS
         else { return nil }
-        return extractMap(from: text)
+        defer { IOObjectRelease(iterator) }
+
+        while true {
+            let service = IOIteratorNext(iterator)
+            if service == 0 { break }
+            defer { IOObjectRelease(service) }
+            if let value = IORegistryEntryCreateCFProperty(
+                service, "FnFunctionUsageMap" as CFString, kCFAllocatorDefault, 0
+            )?.takeRetainedValue() as? String, !value.isEmpty {
+                return value
+            }
+        }
+        return nil
     }
 
+    /// Parses `"FnFunctionUsageMap" = "..."` from raw `ioreg` text (retained for test seams).
     nonisolated static func extractMap(from ioreg: String) -> String? {
         guard let range = ioreg.range(of: "FnFunctionUsageMap") else { return nil }
         let tail = ioreg[range.upperBound...]

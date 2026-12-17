@@ -37,9 +37,10 @@ struct KeyShortcut: Hashable, Sendable {
         return flags
     }
 
-    /// Types this chord as HID events so other apps receive it like a real keystroke.
+    /// Types this chord as HID events using a private event source so physically
+    /// held modifiers cannot pollute the synthesized shortcut.
     func postSynthesized(tag: Int64) {
-        let source = CGEventSource(stateID: .combinedSessionState)
+        let source = CGEventSource(stateID: .privateState)
         let code = CGKeyCode(carbonKeyCode)
         guard let down = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: true),
             let up = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: false)

@@ -1,41 +1,62 @@
 # Bespoke
 
-A tiny native macOS accessory: remap the MacBook function-row keys, activate
-the window under the cursor, pick how fast Spaces switch, and drive the
-brightness of the display under the cursor. No Dock icon, no menu bar icon.
-Open it from Spotlight or `/Applications` for settings; close the window and
-it stays running.
+Bespoke is a native macOS utility built in pure Swift and AppKit. It runs in the background without a Dock icon and combines function-row remapping, trackpad gestures, window snapping, external display brightness, and menu bar system stats in one small app.
 
-- **Function row** — Spotlight (F4), Dictation (F5), and DND (F6) each map to a
-  keyboard shortcut or a Shortcuts.app shortcut, or stay native.
-- **External brightness** — optional. MacBook brightness keys change the panel under the cursor when this is on.
-  The built-in display stays with macOS; an external that speaks DDC/CI (the
-  Lenovo Q27q-10 over USB-C/DisplayPort does) is written directly. No extra HUD.
-- **Activate window on hover** — optional, with a 0–1000 ms delay.
-- **Use Fn as Control** — optional. Pick apps by icon (Minecraft, Prism Launcher, or anything else). While one of those is frontmost, including a Java game it launched, Fn holds Left Control. ⌘Fn is real Fn, so ⌘Fn+F3 is F3. Off in every other app.
-- **Space switching speed** — Instant through Native (passthrough).
-- **Launch at login** — SMAppService. Accessibility is required for remaps,
-  hover, swipes, and brightness keys.
+Open Bespoke from Spotlight or `/Applications` to change settings. Close the window and it keeps running.
 
-On first launch it can inherit SpaceGlide's speed slider.
+## Requirements
 
-## Building
+- Apple Silicon Mac (M1 or newer)
+- macOS 26 or later
 
-You need Xcode 26+ and a stable self-signed identity so macOS keeps the
-Accessibility grant across rebuilds. `project.yml` names the identity currently
-on this machine.
+This is a personal project built for current macOS and Apple Silicon hardware, so older macOS versions and Intel Macs are not supported.
+
+## Features
+
+- **Function row.** Remap Spotlight (F4), Dictation (F5), and Do Not Disturb (F6) to custom keyboard shortcuts or Apple Shortcuts workflows, or leave them native.
+- **Space switching speed.** Control how fast macOS switches Spaces on three or four finger trackpad swipes, from Apple's native animation down to instant.
+- **Trackpad edge sliders.** Slide one finger up or down inside the left or right edge strip of your trackpad to adjust brightness or volume. Resting palms, corner touches, and touches right after typing are ignored.
+- **Titlebar window gestures.** Hover over any window's titlebar and use two fingers to maximize, snap halves, switch into quarters, thirds, or sixths, pinch to minimize or close, double-tap to restore, or move windows across displays and Spaces. Includes a customizable cancel timeout and per-gesture modifier keys.
+- **Activate window on hover.** Automatically raise whichever window sits under your cursor after a configurable millisecond delay.
+- **External display brightness.** Press your MacBook brightness keys to adjust whichever screen your cursor is currently on. This feature is not meant for Apple displays (such as Studio Display or Pro Display XDR, which already support native macOS brightness). It is built for third-party monitors connected over USB-C or DisplayPort that do not support native macOS brightness controls, where you would normally have to use the physical buttons on the monitor or install separate software. Bespoke writes brightness directly over DDC/CI while leaving built-in displays to macOS.
+- **Menu bar and system stats.** Choose between a live battery indicator with charging time, a small Bespoke icon, or a hidden menu bar item. Click it to view Battery and Bluetooth, per-core CPU, thermals, GPU, Memory, Storage, and Network telemetry.
+- **Updates and guides.** Includes interactive wireframe guides inside settings, an in-app changelog synced with GitHub Releases, and optional automatic update checks.
+
+## Installing
+
+1. Download the latest `Bespoke-*-arm64.zip` from [GitHub Releases](https://github.com/gabrieles02/Bespoke/releases).
+2. Unzip it and move `Bespoke.app` into `/Applications`.
+3. **Approve the app on first launch.** Because Bespoke is open source and signed ad-hoc without a paid Apple Developer account, macOS Gatekeeper will block it on first open. Either:
+   - Try opening `Bespoke.app`, then go to **System Settings > Privacy & Security** and click **Open Anyway**, or
+   - Run this in Terminal:
+     ```sh
+     xattr -cr /Applications/Bespoke.app
+     ```
+4. Grant **Accessibility** permission when prompted so Bespoke can read function keys, trackpad gestures, and window frames.
+
+## Building from source
+
+Requires Xcode 26 or later and [XcodeGen](https://github.com/yonaskolb/XcodeGen).
 
 ```sh
+brew install xcodegen
 xcodegen generate
 ./Scripts/install-local.sh
+open -a Bespoke
 ```
 
-Open Bespoke from Spotlight to change settings. Grant Accessibility when
-prompted — a new bundle id needs that grant once.
+Builds use ad-hoc signing (`-`) by default. If you rebuild locally often and want macOS to keep your Accessibility grant between builds, create a local self-signed Code Signing certificate in Keychain Access and pass it when building:
 
-## Why Swift, not C
+```sh
+CODE_SIGN_IDENTITY="Bespoke Self-Signed" ./Scripts/install-local.sh
+```
 
-A pure-C daemon can't show a native settings window, and Carbon hotkeys /
-`SMAppService` login items / Accessibility prompts are all AppKit-level APIs.
-Swift with pure AppKit (no SwiftUI) is the lightest shape that does the whole
-job in one small binary.
+Run the logic test suite with:
+
+```sh
+./Scripts/run-tests.sh
+```
+
+## License
+
+MIT. See [LICENSE](LICENSE).

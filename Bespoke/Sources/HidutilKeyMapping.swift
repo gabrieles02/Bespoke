@@ -1,56 +1,103 @@
 import Foundation
+import IOKit
+import IOKit.hid
+import IOKit.hidsystem
 
-/// One `hidutil` UserKeyMapping per remapped function-row key, plus an optional
-/// Fn→Control pair while a selected app is frontmost.
-/// Writes target the keyboard driver only (`--matching keyboard`) and merge with
-/// whatever else is already mapped, so a Caps Lock hyperkey (or similar) survives.
+/// Direct IOKit `UserKeyMapping` management per keyboard service.
+///
+/// Replaces `/usr/bin/hidutil` subprocesses with in-process `IOHIDEventSystemClient`
+/// calls (~1 ms, zero process spawns), merges per keyboard so foreign mappings
+/// (e.g. a Caps Lock hyperkey) survive, skips no-op writes, and persists owned
+/// source usages across crashes / `SIGKILL`.
 enum HidutilKeyMapping {
-    struct Pair: Equatable, Sendable {
+    struct Pair: Equatable, Hashable, Sendable {
         var src: UInt64
         var dst: UInt64
     }
 
+    private static let ownedSrcsDefaultsKey = "bespokeOwnedHidutilSrcs"
+    private static let userKeyMappingKey = "UserKeyMapping"
+    private static let srcKey = "HIDKeyboardModifierMappingSrc"
+    private static let dstKey = "HIDKeyboardModifierMappingDst"
+
     private final class Table: @unchecked Sendable {
-        // userInitiated: a windowless accessory is App-Napped, and `.utility`
-        // work is the first thing the system sheds — mappings would never land.
         let queue = DispatchQueue(label: "com.bespoke.app.hidutil-mapping", qos: .userInitiated)
+        let client: IOHIDEventSystemClient = IOHIDEventSystemClientCreateSimpleClient(
+            kCFAllocatorDefault)
         var pairs: [String: Pair] = [:]
-        var previouslyWrittenSrcs: Set<UInt64> = []
-        /// `hidutil` deadlocks if it runs while a session tap is inside a callback.
-        var suspended = false
+        var previouslyWrittenSrcs: Set<UInt64>
+        var suspendCount = 0
+        var dirtyWhileSuspended = false
+
+        init() {
+            let saved = UserDefaults.standard.array(forKey: ownedSrcsDefaultsKey) as? [NSNumber]
+            self.previouslyWrittenSrcs = Set(saved?.map(\.uint64Value) ?? [])
+        }
     }
 
     private static let table = Table()
 
     static func set(_ id: String, src: UInt64, dst: UInt64) {
+        let pair = Pair(src: src, dst: dst)
         table.queue.async {
-            table.pairs[id] = Pair(src: src, dst: dst)
+            guard table.pairs[id] != pair else { return }
+            table.pairs[id] = pair
             applyIfNeeded()
         }
     }
 
     static func remove(_ id: String) {
         table.queue.async {
-            table.pairs[id] = nil
+            guard table.pairs.removeValue(forKey: id) != nil else { return }
+            applyIfNeeded()
+        }
+    }
+
+    /// Applies multiple id→pair updates in a single IOKit pass (`nil` removes an id).
+    static func updateBatch(_ updates: [String: Pair?], forceApply: Bool = false) {
+        table.queue.async {
+            var changed = forceApply
+            for (id, pair) in updates {
+                if table.pairs[id] != pair {
+                    table.pairs[id] = pair
+                    changed = true
+                }
+            }
+            // Also recover stale post-crash mappings if UserDefaults still tracks srcs we no longer own.
+            let desiredSrcs = Set(table.pairs.values.map(\.src))
+            if !table.previouslyWrittenSrcs.subtracting(desiredSrcs).isEmpty {
+                changed = true
+            }
+            guard changed else { return }
+            applyIfNeeded()
+        }
+    }
+
+    /// Re-verifies every keyboard service matches our desired mappings (e.g. after wake or reconnect).
+    static func reapply() {
+        table.queue.async {
             applyIfNeeded()
         }
     }
 
     static func suspend() {
-        table.queue.async { table.suspended = true }
+        table.queue.async { table.suspendCount += 1 }
     }
 
     static func resume() {
         table.queue.async {
-            table.suspended = false
-            applyIfNeeded()
+            if table.suspendCount > 0 { table.suspendCount -= 1 }
+            guard table.suspendCount == 0, table.dirtyWhileSuspended else { return }
+            table.dirtyWhileSuspended = false
+            applyLocked()
         }
     }
 
-    /// Synchronous for `applicationWillTerminate`, where detached work would not run.
+    /// Synchronous for `applicationWillTerminate`, where async work would not run.
     static func clearAllBlocking() {
         table.queue.sync {
             table.pairs.removeAll()
+            table.suspendCount = 0
             applyLocked()
         }
     }
@@ -74,56 +121,104 @@ enum HidutilKeyMapping {
         return uniquedBySrc(foreign + ours)
     }
 
-    /// `hidutil --get` dumps decimal src/dst inside `{ ... }` blocks, one service.
+    /// Parses `hidutil --get` text dumps (retained for test seams).
     static func parseDump(_ dump: String) -> [Pair] {
         var pairs: [Pair] = []
         let blocks = dump.split(separator: "{", omittingEmptySubsequences: true)
         for block in blocks {
-            let src = firstNumber(in: block, label: "HIDKeyboardModifierMappingSrc")
-            let dst = firstNumber(in: block, label: "HIDKeyboardModifierMappingDst")
+            let src = firstNumber(in: block, label: srcKey)
+            let dst = firstNumber(in: block, label: dstKey)
             if let src, let dst { pairs.append(Pair(src: src, dst: dst)) }
         }
         return uniquedBySrc(pairs)
     }
 
     private static func applyIfNeeded() {
-        guard !table.suspended else { return }
+        guard table.suspendCount == 0 else {
+            table.dirtyWhileSuspended = true
+            return
+        }
+        table.dirtyWhileSuspended = false
         applyLocked()
     }
 
     private static func applyLocked() {
-        let ours = Array(table.pairs.values)
-        let merged = merge(
-            ours: ours,
-            existing: currentPairs(),
-            previouslyWrittenSrcs: table.previouslyWrittenSrcs
-        )
-        apply(payload(merged))
-        table.previouslyWrittenSrcs = Set(ours.map(\.src))
+        let ours = table.pairs.values.sorted { $0.src < $1.src }
+        let services = keyboardServices()
+        guard !services.isEmpty else { return }
+
+        var allSucceeded = true
+        for service in services {
+            let existing = readPairs(from: service)
+            let merged = merge(
+                ours: ours,
+                existing: existing,
+                previouslyWrittenSrcs: table.previouslyWrittenSrcs
+            )
+            if Set(merged) != Set(existing) {
+                if !writePairs(merged, to: service) {
+                    allSucceeded = false
+                }
+            }
+        }
+        guard allSucceeded else { return }
+        let nextSrcs = Set(ours.map(\.src))
+        if nextSrcs != table.previouslyWrittenSrcs {
+            table.previouslyWrittenSrcs = nextSrcs
+            let encoded = nextSrcs.map { NSNumber(value: $0) }
+            UserDefaults.standard.set(encoded, forKey: ownedSrcsDefaultsKey)
+        }
     }
 
-    private static func currentPairs() -> [Pair] {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/hidutil")
-        process.arguments = ["property", "--matching", "keyboard", "--get", "UserKeyMapping"]
-        let pipe = Pipe()
-        process.standardOutput = pipe
-        process.standardError = FileHandle.nullDevice
-        do {
-            try process.run()
-        } catch {
-            NSLog("Bespoke: hidutil get failed: %@", error.localizedDescription)
-            return []
+    private static func keyboardServices() -> [IOHIDServiceClient] {
+        guard let all = IOHIDEventSystemClientCopyServices(table.client) as? [IOHIDServiceClient]
+        else { return [] }
+        return all.filter {
+            IOHIDServiceClientConformsTo(
+                $0,
+                UInt32(kHIDPage_GenericDesktop),
+                UInt32(kHIDUsage_GD_Keyboard)
+            ) != 0
         }
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        guard let text = String(data: data, encoding: .utf8) else { return [] }
-        return parseDump(text)
+    }
+
+    private static func readPairs(from service: IOHIDServiceClient) -> [Pair] {
+        guard
+            let raw = IOHIDServiceClientCopyProperty(service, userKeyMappingKey as CFString)
+                as? [[String: Any]]
+        else { return [] }
+        var pairs: [Pair] = []
+        pairs.reserveCapacity(raw.count)
+        for dict in raw {
+            guard
+                let src = (dict[srcKey] as? NSNumber)?.uint64Value,
+                let dst = (dict[dstKey] as? NSNumber)?.uint64Value
+            else { continue }
+            pairs.append(Pair(src: src, dst: dst))
+        }
+        return uniquedBySrc(pairs)
+    }
+
+    @discardableResult
+    private static func writePairs(_ pairs: [Pair], to service: IOHIDServiceClient) -> Bool {
+        let dicts: [[String: NSNumber]] = pairs.map { pair in
+            [
+                srcKey: NSNumber(value: pair.src),
+                dstKey: NSNumber(value: pair.dst),
+            ]
+        }
+        let ok = IOHIDServiceClientSetProperty(
+            service, userKeyMappingKey as CFString, dicts as CFArray)
+        if !ok {
+            NSLog("Bespoke: IOHIDServiceClientSetProperty(UserKeyMapping) failed")
+        }
+        return ok
     }
 
     private static func uniquedBySrc(_ pairs: [Pair]) -> [Pair] {
         var seen = Set<UInt64>()
         var result: [Pair] = []
+        result.reserveCapacity(pairs.count)
         for pair in pairs where seen.insert(pair.src).inserted {
             result.append(pair)
         }
@@ -146,22 +241,5 @@ enum HidutilKeyMapping {
 
     private static func hex(_ value: UInt64) -> String {
         "0x" + String(value, radix: 16)
-    }
-
-    private static func apply(_ mapping: String) {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/hidutil")
-        process.arguments = ["property", "--matching", "keyboard", "--set", mapping]
-        process.standardOutput = FileHandle.nullDevice
-        process.standardError = FileHandle.nullDevice
-        do {
-            try process.run()
-            process.waitUntilExit()
-            if process.terminationStatus != 0 {
-                NSLog("Bespoke: hidutil remap exited %d", process.terminationStatus)
-            }
-        } catch {
-            NSLog("Bespoke: hidutil remap failed: %@", error.localizedDescription)
-        }
     }
 }

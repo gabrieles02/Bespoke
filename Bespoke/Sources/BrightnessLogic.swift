@@ -1,11 +1,11 @@
 import AppKit
 
-enum BrightnessMediaKey: Equatable {
+enum BrightnessMediaKey: Hashable, Sendable {
     case up
     case down
 }
 
-enum BrightnessKeyAction: Equatable {
+enum BrightnessKeyAction: Equatable, Sendable {
     case passthrough
     case step(BrightnessMediaKey, fine: Bool)
 }
@@ -17,6 +17,26 @@ enum BrightnessKey {
     static let keyDownState = 0x0A
     /// `NX_SUBTYPE_AUX_CONTROL_BUTTONS` — brightness, volume, illumination.
     static let auxControlSubtype: Int16 = 8
+
+    /// macOS standard keyboard brightness virtual keyCodes:
+    /// - `107` (`kVK_F14`) / `113` (`kVK_F15`): emitted by external keyboards AND by notch/HUD tools
+    ///   (e.g. Alcove) that remap MacBook brightness usages (`0xC00000070`/`0xC0000006F`) to F14/F15.
+    /// - `145` / `144`: Apple legacy brightness down / up keyCodes on certain HID keyboards.
+    static let f14KeyCode: Int64 = 107
+    static let f15KeyCode: Int64 = 113
+    static let legacyBrightnessDownKeyCode: Int64 = 145
+    static let legacyBrightnessUpKeyCode: Int64 = 144
+
+    static func parseKeyCode(_ keyCode: Int64) -> BrightnessMediaKey? {
+        switch keyCode {
+        case f14KeyCode, legacyBrightnessDownKeyCode:
+            return .down
+        case f15KeyCode, legacyBrightnessUpKeyCode:
+            return .up
+        default:
+            return nil
+        }
+    }
 
     static func parseAuxControl(subtype: Int16, data1: Int) -> (
         key: BrightnessMediaKey, isDown: Bool
@@ -86,7 +106,15 @@ enum DDCPackets {
         return packet
     }
 
+    /// Standard VESA DDC/CI Get VCP Feature request (checksum includes `dataAddress` 0x51).
     static func readRequest(command: UInt8) -> [UInt8] {
+        var packet: [UInt8] = [0x82, 0x01, command, 0]
+        packet[3] = checksum(initial: writeHost ^ dataAddress, bytes: packet.dropLast())
+        return packet
+    }
+
+    /// Legacy quirk fallback omitting `dataAddress` from the read-request checksum.
+    static func legacyReadRequest(command: UInt8) -> [UInt8] {
         var packet: [UInt8] = [0x82, 0x01, command, 0]
         packet[3] = checksum(initial: writeHost, bytes: packet.dropLast())
         return packet
@@ -96,6 +124,8 @@ enum DDCPackets {
         guard reply.count >= 11 else { return nil }
         let expected = checksum(initial: 0x50, bytes: reply.dropLast())
         guard expected == reply[reply.count - 1] else { return nil }
+        // If this is a full VCP Feature Reply (0x02), reject non-zero result codes (e.g. unsupported VCP).
+        if reply[2] == 0x02 && reply[3] != 0x00 { return nil }
         let max = Int(reply[6]) << 8 | Int(reply[7])
         let current = Int(reply[8]) << 8 | Int(reply[9])
         return (current, max)

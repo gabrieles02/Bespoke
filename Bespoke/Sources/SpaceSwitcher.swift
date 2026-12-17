@@ -2,47 +2,65 @@ import AppKit
 import ApplicationServices
 import Darwin
 
-/// 3/4-finger space switching, ported from SpaceGlide.
+/// 3/4-finger space switching speed control.
 ///
 /// Direction (do not "tidy"): a real swipe right carries *positive* progress
 /// on every macOS version. On 27 only the *posting* side inverts (right =
-/// negative progress). Flipping the reading side too inverts every trackpad
-/// swipe — that was strafe's bug. Natural scrolling is applied only when
-/// posting, and read live so toggling the system setting needs no restart.
+/// negative progress). Natural scrolling is applied only when posting.
 ///
-/// The tap masks gesture events only. It never calls hidutil: hidutil
-/// deadlocks if it runs while a CGEvent tap callback is on the stack.
+/// Uses a `.spaceSwitcher` slot on `UnifiedEventTap` and removes it completely when Native.
 enum SpaceSwitcher {
-    private static let speedLock = NSLock()
+    private static let speedLock = UnfairLock()
     private nonisolated(unsafe) static var _speed: GlideSpeed = .default
-    @MainActor private static var grantTimer: Timer?
 
     nonisolated static var speed: GlideSpeed {
-        speedLock.lock(); defer { speedLock.unlock() }
-        return _speed
+        speedLock.withLock { _speed }
     }
 
-    nonisolated static func setSpeed(_ speed: GlideSpeed) {
-        speedLock.lock(); _speed = speed; speedLock.unlock()
+    @MainActor
+    static func setSpeed(_ speed: GlideSpeed) {
+        let changed: Bool = speedLock.withLock {
+            let diff = _speed != speed
+            _speed = speed
+            return diff
+        }
+        if changed { apply() }
     }
 
     @MainActor
     static func start() {
-        if yankGuardNeeded { installYankGuard() }
+        apply()
+    }
+
+    @MainActor
+    static func refresh() {
+        refreshPostedSignCache()
+        resetSwipeState()
         apply()
     }
 
     @MainActor
     static func apply() {
-        if Permissions.isAccessibilityTrusted() {
-            grantTimer?.invalidate()
-            grantTimer = nil
-            installSwipeTap()
-        } else if grantTimer == nil {
-            grantTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in
-                Task { @MainActor in apply() }
-            }
+        guard !speed.isNative, AccessibilityMonitor.shared.isTrusted else {
+            resetSwipeState()
+            removeYankGuard()
+            UnifiedEventTap.shared.removeSlot(.spaceSwitcher)
+            return
         }
+        if yankGuardNeeded { installYankGuard() }
+        UnifiedEventTap.shared.setSlot(
+            .spaceSwitcher,
+            mask: swipeMask,
+            handler: { _, ev in handleSwipeEvent(ev) },
+            onDisabled: { resetSwipeState() }
+        )
+    }
+
+    /// Programmatically triggers a native macOS Space switch (left = `false`, right = `true`)
+    /// using the augmented `kCGSEventDockControl` Dock swipe — works reliably on macOS 26/27
+    /// (including exiting fullscreen Spaces) without synthetic keyboard hotkey `NSBeep()` failures.
+    nonisolated static func triggerSpaceSwitch(right: Bool) {
+        postInstant(right: right)
     }
 }
 
@@ -72,19 +90,10 @@ private struct SpaceInfo {
     let display: String?
 }
 
-private func cursorDisplayUUID() -> String? {
-    guard let location = CGEvent(source: nil)?.location else { return nil }
-    var displayID = CGDirectDisplayID()
-    var matched: UInt32 = 0
-    guard CGGetDisplaysWithPoint(location, 1, &displayID, &matched) == .success,
-        matched > 0,
-        let uuid = CGDisplayCreateUUIDFromDisplayID(displayID)?.takeRetainedValue()
-    else { return nil }
-    return CFUUIDCreateString(nil, uuid) as String
-}
-
 private func spaceInfo() -> SpaceInfo? {
-    let displays = SLSCopyManagedDisplaySpaces(cid).takeRetainedValue() as! [[String: Any]]
+    guard
+        let displays = SLSCopyManagedDisplaySpaces(cid).takeRetainedValue() as? [[String: Any]]
+    else { return nil }
 
     func info(_ display: [String: Any], current: UInt64) -> SpaceInfo? {
         guard let spaces = display["Spaces"] as? [[String: Any]] else { return nil }
@@ -94,7 +103,7 @@ private func spaceInfo() -> SpaceInfo? {
             ids: ids, currentIndex: idx, display: display["Display Identifier"] as? String)
     }
 
-    if displays.count > 1, let uuid = cursorDisplayUUID(),
+    if displays.count > 1, let uuid = DisplayHelpers.cursorDisplayUUID(),
         let display = displays.first(where: { ($0["Display Identifier"] as? String) == uuid }),
         let current = (display["Current Space"] as? [String: Any])?["id64"] as? NSNumber,
         let result = info(display, current: current.uint64Value)
@@ -124,13 +133,28 @@ private func macOSMajorVersion() -> Int {
 private let macOSMajor = macOSMajorVersion()
 private let needsAugmentation = macOSMajor >= 27
 
-private func currentPostedSign() -> Double {
+private let postedSignLock = UnfairLock()
+private nonisolated(unsafe) var cachedPostedSign: Double = {
     guard needsAugmentation else { return 1 }
     let natural =
         CFPreferencesCopyAppValue(
             "com.apple.swipescrolldirection" as CFString, kCFPreferencesAnyApplication)
         as? Bool ?? true
     return natural ? 1 : -1
+}()
+
+private func refreshPostedSignCache() {
+    guard needsAugmentation else { return }
+    let natural =
+        CFPreferencesCopyAppValue(
+            "com.apple.swipescrolldirection" as CFString, kCFPreferencesAnyApplication)
+        as? Bool ?? true
+    postedSignLock.withLock { cachedPostedSign = natural ? 1 : -1 }
+}
+
+private func currentPostedSign() -> Double {
+    guard needsAugmentation else { return 1 }
+    return postedSignLock.withLock { cachedPostedSign }
 }
 
 // MARK: - Synthetic Dock-swipe (undocumented CGEventFields)
@@ -161,8 +185,6 @@ private enum GesturePhase: Int64 {
 
 private func postDockSwipe(_ phase: GesturePhase, right: Bool) {
     guard let ev = CGEvent(source: nil) else { return }
-    // 1e-4 not FLT_TRUE_MIN: the subnormal flushes to zero (sign lost) on
-    // Apple Silicon and the switch goes the wrong way.
     let progress = 1e-4 * (right ? 1 : -1)
     let velocity = gestureVelocity * (right ? 1 : -1)
     ev.setIntegerValueField(fieldCGSEventType, value: kCGSEventDockControl)
@@ -220,6 +242,7 @@ private func generateIOHIDPayload(_ ev: CGEvent) -> [UInt8] {
     let includeVelocity = velX != 0 || velY != 0 || phase == GesturePhase.ended.rawValue
 
     var p = [UInt8]()
+    p.reserveCapacity(includeVelocity ? 96 : 68)
     let ts = ev.timestamp
     p.le(ts != 0 ? ts : mach_absolute_time())
     p.le(UInt64(0))
@@ -257,6 +280,7 @@ private func augment(_ ev: CGEvent) -> CGEvent? {
     }
     let payload = generateIOHIDPayload(ev)
     let len = payload.count
+    bytes.reserveCapacity(bytes.count + 4 + len)
     bytes.append(UInt8((len >> 8) & 0xFF))
     bytes.append(UInt8(len & 0xFF))
     bytes.append(UInt8((kRawIOHIDPayloadTag >> 8) & 0xFF))
@@ -311,36 +335,20 @@ private func postAugmented(_ phase: GesturePhase, progress: Double, velocityX: D
     postPair(aug)
 }
 
-private let rampTickInfo: (numer: UInt64, denom: UInt64) = {
-    var i = mach_timebase_info_data_t()
-    mach_timebase_info(&i)
-    return (UInt64(i.numer), UInt64(i.denom))
-}()
-
-private func usToTicks(_ us: Double) -> UInt64 {
-    UInt64(us * 1000.0) * rampTickInfo.denom / rampTickInfo.numer
-}
-
-private func sleepUntilDeadline(_ deadline: UInt64) {
-    let now = mach_absolute_time()
-    guard deadline > now else { return }
-    let usLeft = (deadline - now) * rampTickInfo.numer / rampTickInfo.denom / 1000
-    if usLeft > 2000 { usleep(UInt32(usLeft - 1500)) }
-    while mach_absolute_time() < deadline {}
-}
-
 // MARK: - Switch core
 
-private let rampQueue = DispatchQueue(label: "com.bespoke.app.space-ramp", qos: .userInteractive)
+private let rampQueue = DispatchQueue(
+    label: "com.bespoke.app.space-ramp", qos: .userInteractive)
 
 private nonisolated(unsafe) var predictedIndex: Int?
 private nonisolated(unsafe) var predictedDisplay: String?
-private nonisolated(unsafe) var predictionTime = Date.distantPast
+private nonisolated(unsafe) var predictionTime: CFAbsoluteTime = 0
 private let predictionWindow = needsAugmentation ? 0.4 : 0.25
 
 private func postInstant(right: Bool) {
     if needsAugmentation {
         var events: [CGEvent] = []
+        events.reserveCapacity(3)
         for phase in [GesturePhase.began, .changed, .ended] {
             guard let dock = makeAugmentedDockEvent(phase, right: right),
                 let aug = augment(dock)
@@ -358,7 +366,7 @@ private func postInstant(right: Bool) {
 
 private func postRamp(right: Bool, durationMs: Double) {
     let steps = GlideSpeed.rampStepCount(forDurationMs: durationMs)
-    let tickInterval = usToTicks(durationMs * 1000.0 / Double(steps + 1))
+    let tickInterval = MachTiming.ticks(forMicroseconds: durationMs * 1000.0 / Double(steps + 1))
     let peak = GlideSpeed.rampPeakProgress
     let endV = GlideSpeed.rampEndVelocity
     rampQueue.async {
@@ -369,7 +377,7 @@ private func postRamp(right: Bool, durationMs: Double) {
             postAugmented(.began, progress: 0, velocityX: 0)
             for step in 1...steps {
                 deadline += tickInterval
-                sleepUntilDeadline(deadline)
+                MachTiming.waitUntil(deadline)
                 let t = Double(step) / Double(steps)
                 let eased = 0.5 - 0.5 * cos(Double.pi * t)
                 let slope = sin(Double.pi * t)
@@ -377,14 +385,14 @@ private func postRamp(right: Bool, durationMs: Double) {
                     .changed, progress: dir * peak * eased, velocityX: dir * endV * slope)
             }
             deadline += tickInterval
-            sleepUntilDeadline(deadline)
+            MachTiming.waitUntil(deadline)
             postAugmented(.ended, progress: dir * peak, velocityX: dir * endV)
         } else {
             let dir: Double = right ? 1 : -1
             postDockSwipeCustom(.began, progress: 0, velocity: 0)
             for step in 1...steps {
                 deadline += tickInterval
-                sleepUntilDeadline(deadline)
+                MachTiming.waitUntil(deadline)
                 let t = Double(step) / Double(steps)
                 let eased = 0.5 - 0.5 * cos(Double.pi * t)
                 let slope = sin(Double.pi * t)
@@ -392,7 +400,7 @@ private func postRamp(right: Bool, durationMs: Double) {
                     .changed, progress: dir * peak * eased, velocity: dir * endV * slope)
             }
             deadline += tickInterval
-            sleepUntilDeadline(deadline)
+            MachTiming.waitUntil(deadline)
             postDockSwipeCustom(.ended, progress: dir * peak, velocity: dir * endV)
         }
     }
@@ -407,33 +415,41 @@ private func postSwitchGesture(right: Bool) {
     }
 }
 
-private func switchSpace(right: Bool) {
-    guard let info = spaceInfo() else {
+/// Always runs on `rampQueue` so the `UnifiedEventTap` callback never blocks on SkyLight IPC
+/// or synthetic event posting (eliminates `.tapDisabledByTimeout` risk under load).
+private func switchSpaceAsync(right: Bool) {
+    rampQueue.async {
+        let now = CFAbsoluteTimeGetCurrent()
+        guard let info = spaceInfo() else {
+            postSwitchGesture(right: right)
+            return
+        }
+        var current = info.currentIndex
+        if let p = predictedIndex, predictedDisplay == info.display,
+            (now - predictionTime) < predictionWindow
+        {
+            current = p
+        }
+        let target = current + (right ? 1 : -1)
+        guard target >= 0, target < info.ids.count else { return }
         postSwitchGesture(right: right)
-        return
+        predictedIndex = target
+        predictedDisplay = info.display
+        predictionTime = now
     }
-    var current = info.currentIndex
-    if let p = predictedIndex, predictedDisplay == info.display,
-        Date().timeIntervalSince(predictionTime) < predictionWindow
-    {
-        current = p
-    }
-    let target = current + (right ? 1 : -1)
-    guard target >= 0, target < info.ids.count else { return }
-    postSwitchGesture(right: right)
-    predictedIndex = target
-    predictedDisplay = info.display
-    predictionTime = Date()
 }
 
 // MARK: - Yank guard (macOS 26 only; 27 handles empty desktops natively)
 
 private func spaceHasWindows(_ spaceID: UInt64) -> Bool {
+    let selfPID = ProcessInfo.processInfo.processIdentifier
     let list =
         CGWindowListCopyWindowInfo([.excludeDesktopElements], kCGNullWindowID)
         as? [[String: Any]] ?? []
     let ids = list.compactMap { w -> UInt32? in
         guard (w[kCGWindowLayer as String] as? Int) == 0 else { return nil }
+        if (w[kCGWindowOwnerPID as String] as? pid_t) == selfPID { return nil }
+        if let alpha = w[kCGWindowAlpha as String] as? Double, alpha < 0.05 { return nil }
         return w[kCGWindowNumber as String] as? UInt32
     }
     guard !ids.isEmpty else { return false }
@@ -443,20 +459,33 @@ private func spaceHasWindows(_ spaceID: UInt64) -> Bool {
 }
 
 private let yankGuardNeeded = macOSMajor < 27
+@MainActor private var yankGuardObserver: NSObjectProtocol?
 
-private nonisolated(unsafe) var yankGuardInstalled = false
-
+@MainActor
 private func installYankGuard() {
-    guard !yankGuardInstalled else { return }
-    yankGuardInstalled = true
-    NSWorkspace.shared.notificationCenter.addObserver(
+    guard yankGuardObserver == nil else { return }
+    yankGuardObserver = NSWorkspace.shared.notificationCenter.addObserver(
         forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main
     ) { _ in
         Task { @MainActor in
-            if !spaceHasWindows(SLSGetActiveSpace(cid)) {
-                NSApp.activate()
+            let hasVisibleWindow = NSApp.windows.contains {
+                $0.isVisible && $0.canBecomeKey
+            }
+            guard !hasVisibleWindow else { return }
+            rampQueue.async {
+                if !spaceHasWindows(SLSGetActiveSpace(cid)) {
+                    DispatchQueue.main.async { NSApp.activate() }
+                }
             }
         }
+    }
+}
+
+@MainActor
+private func removeYankGuard() {
+    if let obs = yankGuardObserver {
+        NSWorkspace.shared.notificationCenter.removeObserver(obs)
+        yankGuardObserver = nil
     }
 }
 
@@ -478,34 +507,47 @@ private func isExposeActive() -> Bool {
     return false
 }
 
-// MARK: - Gesture tap
+// MARK: - Gesture Slot on `UnifiedEventTap`
 
+private let swipeStateLock = UnfairLock()
 private nonisolated(unsafe) var swipeTracking = false
 private nonisolated(unsafe) var swipeFired = false
-private nonisolated(unsafe) var swipeTap: CFMachPort?
+private nonisolated(unsafe) var swipeTrackingStarted: CFAbsoluteTime = 0
+
+private let swipeProgressThreshold = 0.015
+private let swipeMaxTrackingDuration: CFAbsoluteTime = 3.0
 
 private func resetSwipeState() {
-    swipeTracking = false
-    swipeFired = false
+    swipeStateLock.withLock {
+        swipeTracking = false
+        swipeFired = false
+        swipeTrackingStarted = 0
+    }
 }
 
-private let swipeCallback: CGEventTapCallBack = { _, type, ev, _ in
-    let pass = Unmanaged.passUnretained(ev)
+private let swipeMask = (CGEventMask(1) << UInt64(kCGSEventGesture))
+    | (CGEventMask(1) << UInt64(kCGSEventDockControl))
 
-    if type == .tapDisabledByUserInput || type == .tapDisabledByTimeout {
-        resetSwipeState()
-        if AXIsProcessTrusted(), let t = swipeTap { CGEvent.tapEnable(tap: t, enable: true) }
-        return pass
-    }
-
+private func handleSwipeEvent(_ ev: CGEvent) -> EventTapAction {
     let et = ev.getIntegerValueField(fieldCGSEventType)
     if (et == kCGSEventDockControl || et == kCGSEventGesture)
         && ev.getIntegerValueField(.eventSourceUserData) == bespokeEventTag
     {
-        return pass
+        return .pass
     }
 
-    if SpaceSwitcher.speed.isNative { return pass }
+    if SpaceSwitcher.speed.isNative { return .pass }
+
+    let currentlyTracking: Bool = swipeStateLock.withLock {
+        if swipeTracking
+            && (CFAbsoluteTimeGetCurrent() - swipeTrackingStarted) > swipeMaxTrackingDuration
+        {
+            swipeTracking = false
+            swipeFired = false
+            swipeTrackingStarted = 0
+        }
+        return swipeTracking
+    }
 
     if et == kCGSEventDockControl
         && ev.getIntegerValueField(fieldGestureHIDType) == kIOHIDEventTypeDockSwipe
@@ -514,67 +556,62 @@ private let swipeCallback: CGEventTapCallBack = { _, type, ev, _ in
         let phase = ev.getIntegerValueField(fieldGesturePhase)
         switch phase {
         case GesturePhase.began.rawValue:
-            if isExposeActive() { return pass }
-            swipeTracking = true
-            swipeFired = false
-            return nil
+            if isExposeActive() { return .pass }
+            swipeStateLock.withLock {
+                swipeTracking = true
+                swipeFired = false
+                swipeTrackingStarted = CFAbsoluteTimeGetCurrent()
+            }
+            return .swallow
+
         case GesturePhase.changed.rawValue:
-            if swipeTracking && !swipeFired {
+            let (shouldCheck, isTracking): (Bool, Bool) = swipeStateLock.withLock {
+                (swipeTracking && !swipeFired, swipeTracking)
+            }
+            if shouldCheck {
                 let p = ev.getDoubleValueField(fieldSwipeProgress)
-                if p != 0 {
-                    swipeFired = true
-                    switchSpace(right: isRightSwipe(p))
+                if abs(p) >= swipeProgressThreshold {
+                    swipeStateLock.withLock { swipeFired = true }
+                    switchSpaceAsync(right: isRightSwipe(p))
                 }
             }
-            return swipeTracking ? nil : pass
+            return isTracking ? .swallow : .pass
+
         case GesturePhase.ended.rawValue:
-            let wasTracking = swipeTracking
-            if swipeTracking && !swipeFired {
-                let v = ev.getDoubleValueField(fieldSwipeVelocityX)
-                if v != 0 { switchSpace(right: isRightSwipe(v)) }
+            let (wasTracking, wasFired): (Bool, Bool) = swipeStateLock.withLock {
+                let state = (swipeTracking, swipeFired)
+                swipeTracking = false
+                swipeFired = false
+                swipeTrackingStarted = 0
+                return state
             }
-            resetSwipeState()
+            if wasTracking && !wasFired {
+                let v = ev.getDoubleValueField(fieldSwipeVelocityX)
+                if v != 0 { switchSpaceAsync(right: isRightSwipe(v)) }
+            }
             if needsAugmentation && wasTracking {
                 ev.setDoubleValueField(fieldSwipeVelocityX, value: 0)
                 ev.setDoubleValueField(fieldSwipeVelocityY, value: 0)
                 ev.setDoubleValueField(fieldSwipeProgress, value: 0)
-                return pass
+                return .pass
             }
-            return wasTracking ? nil : pass
+            return wasTracking ? .swallow : .pass
+
         case GesturePhase.cancelled.rawValue:
-            resetSwipeState()
-            return nil
+            let wasTracking: Bool = swipeStateLock.withLock {
+                let t = swipeTracking
+                swipeTracking = false
+                swipeFired = false
+                swipeTrackingStarted = 0
+                return t
+            }
+            return wasTracking ? .swallow : .pass
+
         default:
-            return swipeTracking ? nil : pass
+            return currentlyTracking ? .swallow : .pass
         }
     }
 
-    if et == kCGSEventGesture && swipeTracking { return nil }
-    return pass
-}
-
-private let swipeMask = (CGEventMask(1) << UInt64(kCGSEventGesture))
-    | (CGEventMask(1) << UInt64(kCGSEventDockControl))
-
-private nonisolated(unsafe) var swipeBackstopInstalled = false
-
-private func installSwipeTap() {
-    if swipeTap == nil,
-        let tap = CGEvent.tapCreate(
-            tap: .cgSessionEventTap, place: .headInsertEventTap,
-            options: .defaultTap, eventsOfInterest: swipeMask,
-            callback: swipeCallback, userInfo: nil)
-    {
-        swipeTap = tap
-        let src = CFMachPortCreateRunLoopSource(nil, tap, 0)
-        CFRunLoopAddSource(CFRunLoopGetCurrent(), src, .commonModes)
-        CGEvent.tapEnable(tap: tap, enable: true)
-    }
-    guard !swipeBackstopInstalled else { return }
-    swipeBackstopInstalled = true
-    Timer.scheduledTimer(withTimeInterval: 5.0, repeats: true) { _ in
-        if AXIsProcessTrusted(), let t = swipeTap, !CGEvent.tapIsEnabled(tap: t) {
-            CGEvent.tapEnable(tap: t, enable: true)
-        }
-    }
+    if et == kCGSEventGesture && currentlyTracking { return .swallow }
+    return .pass
 }

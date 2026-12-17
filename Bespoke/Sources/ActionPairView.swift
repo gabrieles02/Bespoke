@@ -5,10 +5,10 @@ import Carbon.HIToolbox
 /// recorder pill; compact width is a square of the same height.
 enum ActionWellMetrics {
     static let height: CGFloat = 26
-    static let expandedWidth: CGFloat = 110
+    static let expandedWidth: CGFloat = 114
     static let compactWidth: CGFloat = 26
     static let gap: CGFloat = 6
-    static let cornerRadius: CGFloat = 6
+    static let cornerRadius: CGFloat = 13
     static let pairWidth: CGFloat = expandedWidth + gap + compactWidth
     static let animationDuration: TimeInterval = 0.2
 
@@ -16,15 +16,23 @@ enum ActionWellMetrics {
         CAMediaTimingFunction(controlPoints: 0.2, 0, 0, 1)
     }
 
+    @MainActor
     static func paint(_ view: NSView, bound: Bool, emphasized: Bool) {
+        let isDark = view.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         view.layer?.cornerRadius = cornerRadius
         view.layer?.borderWidth = 1
         view.layer?.backgroundColor =
             (bound
-                ? NSColor.controlAccentColor.withAlphaComponent(0.14)
-                : NSColor.controlBackgroundColor).cgColor
+                ? NSColor.controlAccentColor.withAlphaComponent(0.16)
+                : (isDark
+                    ? NSColor.white.withAlphaComponent(0.08)
+                    : NSColor.black.withAlphaComponent(0.05))).cgColor
         view.layer?.borderColor =
-            (emphasized || bound ? NSColor.controlAccentColor : NSColor.separatorColor).cgColor
+            (emphasized || bound
+                ? NSColor.controlAccentColor.withAlphaComponent(0.85)
+                : (isDark
+                    ? NSColor.white.withAlphaComponent(0.14)
+                    : NSColor.black.withAlphaComponent(0.11))).cgColor
     }
 }
 
@@ -55,7 +63,8 @@ final class ShortcutsWell: NSView {
         super.init(frame: frameRect)
         wantsLayer = true
         layer?.masksToBounds = true
-        iconView.image = AppShortcuts.appIcon(size: 16)
+        iconView.image = BespokeGlyphs.shortcutsTemplate(size: 15)
+        iconView.contentTintColor = .secondaryLabelColor
         iconView.imageScaling = .scaleProportionallyDown
         iconView.translatesAutoresizingMaskIntoConstraints = false
         label.translatesAutoresizingMaskIntoConstraints = false
@@ -86,8 +95,11 @@ final class ShortcutsWell: NSView {
 
     override func mouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
-        popMenu()
-        window?.makeFirstResponder(self)
+        AppShortcuts.loadNames { [weak self] names in
+            guard let self, self.window != nil else { return }
+            self.popMenu(names: names)
+            self.window?.makeFirstResponder(self)
+        }
     }
 
     override func rightMouseDown(with event: NSEvent) {
@@ -127,7 +139,7 @@ final class ShortcutsWell: NSView {
         setAccessibilityValue(shortcutName)
     }
 
-    private func popMenu() {
+    private func popMenu(names: [String]) {
         let menu = NSMenu()
         menu.autoenablesItems = false
         if shortcutName != nil {
@@ -140,7 +152,6 @@ final class ShortcutsWell: NSView {
             menu.addItem(none)
             menu.addItem(.separator())
         }
-        let names = AppShortcuts.listNames()
         if names.isEmpty {
             let empty = NSMenuItem(title: "No Shortcuts", action: nil, keyEquivalent: "")
             empty.isEnabled = false
@@ -240,7 +251,9 @@ final class ActionPairView: NSView {
             }
         }
         recorder.onCancel = { [weak self] in
-            self?.applyExpansion(animated: true)
+            guard let self else { return }
+            self.shortcutsExpanded = self.shortcuts.shortcutName != nil
+            self.applyExpansion(animated: true)
         }
         recorder.onWillRecord = { [weak self] in
             self?.setShortcutsExpanded(false, animated: true)

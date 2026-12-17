@@ -1,0 +1,298 @@
+import AppKit
+import Foundation
+
+/// A single GitHub release entry displayed in the in-app Changelog and used by update checks.
+struct ReleaseNote: Codable, Equatable, Sendable {
+    var tagName: String
+    var version: String
+    var title: String
+    var publishedDate: Date?
+    var body: String
+    var htmlURL: String
+    var downloadURL: String?
+}
+
+/// Pure semver comparison seam (testable headless without network).
+enum VersionComparator {
+    static func normalized(_ raw: String) -> String {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if s.hasPrefix("v") || s.hasPrefix("V") {
+            s.removeFirst()
+        }
+        if let dash = s.firstIndex(of: "-") {
+            s = String(s[..<dash])
+        }
+        return s
+    }
+
+    static func components(_ raw: String) -> [Int] {
+        normalized(raw)
+            .split(separator: ".")
+            .map { Int($0) ?? 0 }
+    }
+
+    static func isVersion(_ candidate: String, newerThan current: String) -> Bool {
+        let a = components(candidate)
+        let b = components(current)
+        let count = max(a.count, b.count)
+        for i in 0..<count {
+            let av = i < a.count ? a[i] : 0
+            let bv = i < b.count ? b[i] : 0
+            if av != bv { return av > bv }
+        }
+        return false
+    }
+}
+
+enum UpdateCheckState: Equatable {
+    case idle
+    case checking
+    case upToDate(String)
+    case updateAvailable(ReleaseNote)
+    case failed(String)
+}
+
+/// Checks GitHub Releases for newer versions and caches release notes for the in-app Changelog.
+@MainActor
+final class UpdateService {
+    static let shared = UpdateService()
+
+    static let repoOwner = "gabrieles02"
+    static let repoName = "Bespoke"
+    static let releasesAPIURL = URL(
+        string: "https://api.github.com/repos/\(repoOwner)/\(repoName)/releases?per_page=20")!
+    static let releasesPageURL = URL(
+        string: "https://github.com/\(repoOwner)/\(repoName)/releases")!
+
+    private static let cachedReleasesKey = "cachedGitHubReleasesV1"
+    private static let lastAutoCheckKey = "lastAutoUpdateCheckTime"
+    private static let autoCheckInterval: TimeInterval = 12 * 3600
+
+    private(set) var state: UpdateCheckState = .idle {
+        didSet {
+            if state != oldValue { notifyObservers() }
+        }
+    }
+    private(set) var releases: [ReleaseNote]
+    private var observers: [UUID: () -> Void] = [:]
+
+    var currentVersion: String {
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.1"
+    }
+
+    var feedbackURL: URL {
+        let os = ProcessInfo.processInfo.operatingSystemVersionString
+        let body = """
+        **Bespoke version:** \(currentVersion)
+        **macOS:** \(os)
+
+        **What happened or what would you like to see?**
+
+        """
+        var comps = URLComponents(
+            string: "https://github.com/\(Self.repoOwner)/\(Self.repoName)/issues/new")!
+        comps.queryItems = [URLQueryItem(name: "body", value: body)]
+        return comps.url ?? Self.releasesPageURL
+    }
+
+    private init() {
+        if let data = UserDefaults.standard.data(forKey: Self.cachedReleasesKey),
+            let decoded = try? JSONDecoder().decode([ReleaseNote].self, from: data),
+            !decoded.isEmpty
+        {
+            self.releases = decoded
+        } else {
+            self.releases = Self.bundledFallbackReleases
+        }
+    }
+
+    @discardableResult
+    func addObserver(_ handler: @escaping () -> Void) -> UUID {
+        let id = UUID()
+        observers[id] = handler
+        return id
+    }
+
+    func removeObserver(_ id: UUID) {
+        observers.removeValue(forKey: id)
+    }
+
+    private func notifyObservers() {
+        for cb in observers.values { cb() }
+    }
+
+    /// Quietly checks once every 12 hours when automatic checks are enabled.
+    func checkOnLaunchIfNeeded(store: SettingsStore) {
+        guard store.autoCheckUpdates else { return }
+        let last = UserDefaults.standard.double(forKey: Self.lastAutoCheckKey)
+        let now = Date().timeIntervalSince1970
+        guard now - last >= Self.autoCheckInterval else { return }
+        UserDefaults.standard.set(now, forKey: Self.lastAutoCheckKey)
+        Task { [weak self] in
+            await self?.checkForUpdates(userInitiated: false)
+        }
+    }
+
+    func checkForUpdates(userInitiated: Bool) async {
+        if state == .checking { return }
+        if userInitiated { state = .checking }
+        do {
+            let fetched = try await fetchReleasesFromGitHub()
+            if !fetched.isEmpty {
+                releases = fetched
+                persistCache(fetched)
+                if let latest = fetched.first,
+                    VersionComparator.isVersion(latest.version, newerThan: currentVersion)
+                {
+                    state = .updateAvailable(latest)
+                } else {
+                    state = .upToDate(currentVersion)
+                }
+            } else {
+                state = .upToDate(currentVersion)
+            }
+        } catch {
+            if userInitiated {
+                state = .failed("Could not reach GitHub")
+            }
+        }
+    }
+
+    /// Refreshes release notes for the in-app Changelog; returns whether fresh data came from GitHub.
+    func refreshChangelog() async -> Bool {
+        do {
+            let fetched = try await fetchReleasesFromGitHub()
+            if !fetched.isEmpty {
+                releases = fetched
+                persistCache(fetched)
+                if let latest = fetched.first,
+                    VersionComparator.isVersion(latest.version, newerThan: currentVersion)
+                {
+                    state = .updateAvailable(latest)
+                }
+                return true
+            }
+            return false
+        } catch {
+            return false
+        }
+    }
+
+    func openDownload(for release: ReleaseNote) {
+        let target = release.downloadURL ?? release.htmlURL
+        if let url = URL(string: target) {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    private func persistCache(_ items: [ReleaseNote]) {
+        if let data = try? JSONEncoder().encode(items) {
+            UserDefaults.standard.set(data, forKey: Self.cachedReleasesKey)
+        }
+    }
+
+    private func fetchReleasesFromGitHub() async throws -> [ReleaseNote] {
+        var req = URLRequest(url: Self.releasesAPIURL, timeoutInterval: 10)
+        req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        req.setValue("Bespoke/\(currentVersion)", forHTTPHeaderField: "User-Agent")
+
+        let (data, response) = try await URLSession.shared.data(for: req)
+        guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            throw URLError(.badServerResponse)
+        }
+
+        let decoder = JSONDecoder()
+        let raw = try decoder.decode([GitHubReleaseDTO].self, from: data)
+        let iso = ISO8601DateFormatter()
+        return raw
+            .filter { !$0.draft && !$0.prerelease }
+            .map { dto in
+                let assetURL = dto.assets.first(where: {
+                    $0.name.hasSuffix(".dmg") || $0.name.hasSuffix(".zip")
+                })?.browserDownloadURL
+                return ReleaseNote(
+                    tagName: dto.tagName,
+                    version: VersionComparator.normalized(dto.tagName),
+                    title: dto.name.isEmpty ? dto.tagName : dto.name,
+                    publishedDate: dto.publishedAt.flatMap { iso.date(from: $0) },
+                    body: dto.body ?? "",
+                    htmlURL: dto.htmlURL,
+                    downloadURL: assetURL
+                )
+            }
+    }
+
+    private struct GitHubReleaseDTO: Decodable {
+        struct Asset: Decodable {
+            var name: String
+            var browserDownloadURL: String
+
+            enum CodingKeys: String, CodingKey {
+                case name
+                case browserDownloadURL = "browser_download_url"
+            }
+        }
+
+        var tagName: String
+        var name: String
+        var body: String?
+        var draft: Bool
+        var prerelease: Bool
+        var publishedAt: String?
+        var htmlURL: String
+        var assets: [Asset]
+
+        enum CodingKeys: String, CodingKey {
+            case tagName = "tag_name"
+            case name
+            case body
+            case draft
+            case prerelease
+            case publishedAt = "published_at"
+            case htmlURL = "html_url"
+            case assets
+        }
+    }
+
+    /// Bundled release notes shown immediately offline or before the first GitHub fetch completes.
+    static let bundledFallbackReleases: [ReleaseNote] = [
+        ReleaseNote(
+            tagName: "v1.1",
+            version: "1.1",
+            title: "Bespoke 1.1",
+            publishedDate: nil,
+            body: """
+            ## New
+            - In-app update checker with optional automatic checks on launch
+            - Built-in Changelog powered by GitHub Releases
+            - Send Feedback shortcut to open a prefilled GitHub issue
+            - Interactive feature guides with animated wireframe previews on every page
+
+            ## Improvements
+            - Pill-shaped buttons, dropdowns, modifier chips, and editable time inputs
+            - Static 640x640 settings window layout with larger section labels
+            - Confirmation sheet before resetting Windows gestures
+            - Cleaned up open-source build config with ad-hoc signing by default
+            """,
+            htmlURL: "https://github.com/\(repoOwner)/\(repoName)/releases/tag/v1.1",
+            downloadURL: nil
+        ),
+        ReleaseNote(
+            tagName: "v1.0",
+            version: "1.0",
+            title: "Bespoke 1.0",
+            publishedDate: nil,
+            body: """
+            ## Initial release
+            - Function-row remapping for F4, F5, and F6 to keyboard shortcuts or Apple Shortcuts
+            - Configurable Space switching speed from Native to Instant
+            - Trackpad edge sliders for brightness and volume with palm and typing rejection
+            - Two-finger titlebar window snapping, grids, pinch actions, and hover focus
+            - Cursor-aware DDC/CI brightness control for external monitors
+            - Menu bar status modes and live System Stats popover
+            """,
+            htmlURL: "https://github.com/\(repoOwner)/\(repoName)/releases/tag/v1.0",
+            downloadURL: nil
+        ),
+    ]
+}

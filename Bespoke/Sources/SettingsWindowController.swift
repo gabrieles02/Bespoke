@@ -1,478 +1,1215 @@
 import AppKit
 
-/// The only UI in the app. Built programmatically in AppKit, shown only when the user
-/// opens Bespoke from Spotlight or the Applications folder; closed the rest of the time
-/// the app runs headless (no Dock icon, no menu bar icon).
+/// Alcove-inspired translucent pure-AppKit Settings window.
 @MainActor
 final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     private let store: SettingsStore
-    private var pairs: [FunctionRowKey: ActionPairView] = [:]
-    private let launchCheckbox = NSButton(checkboxWithTitle: "Launch at login", target: nil, action: nil)
-    private let brightnessCheckbox = NSButton(
-        checkboxWithTitle: "Control external monitor brightness", target: nil, action: nil)
-    private let hoverCheckbox = NSButton(
-        checkboxWithTitle: "Activate window on hover", target: nil, action: nil)
-    private var fnControlPicker: FnControlAppPicker?
-    private let delaySlider = NSSlider()
-    private let delayValue = NSTextField(labelWithString: "")
-    private let glideSlider = NSSlider()
-    private let glideValue = NSTextField(labelWithString: "")
-    private let accessImage = NSImageView()
-    private let accessText = NSTextField(labelWithString: "")
-    private let accessButton = NSButton(title: "Grant Access…", target: nil, action: nil)
-    private var lastAccessTrusted: Bool?
-    private var contentStack: NSStackView?
-    /// Polls the Accessibility grant only while the window is visible so the
-    /// row flips the moment the grant changes. Headless operation runs no timers.
-    private var accessTimer: Timer?
-    /// Settings close used to be the moment remaps died; the app re-asserts them here.
-    var onWindowClosed: (() -> Void)?
+    var onWindowClosed: ((SettingsSection) -> Void)?
 
-    init(store: SettingsStore) {
+    private var activeSection: SettingsSection = .general
+    private var sidebarButtons: [SettingsSection: SidebarRowButton] = [:]
+
+    private let detailHeaderContainer = NSView()
+    private let detailScroll = NSScrollView()
+    private let detailDocument = FlippedClipContentView()
+
+    // Live-updated controls
+    private var pairs: [FunctionRowKey: ActionPairView] = [:]
+    private var accessImage: NSImageView?
+    private var accessText: NSTextField?
+    private var accessButton: SubtlePillButton?
+    private var swishResetButton: SubtlePillButton?
+    private var activeGuideSheet: FeatureGuideSheetController?
+    private var activeConfirmSheet: ConfirmationSheetController?
+    private var activeChangelogSheet: ChangelogSheetController?
+    private var updateStatusLabel: NSTextField?
+    private var updateActionStack: NSStackView?
+    private var updateObserverID: UUID?
+    private var accessObserverID: UUID?
+    private var hasBuiltInitialPane = false
+
+    private static let cancelTimeoutStops: [Double] = [0.0, 1.0, 1.25, 1.5, 1.75, 2.0, 2.25, 2.5]
+
+    init(store: SettingsStore, initialSection: SettingsSection = .general) {
         self.store = store
+        self.activeSection = initialSection
+        let windowSize = NSSize(width: 640, height: 640)
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 340, height: 272),
-            styleMask: [.titled, .closable],
+            contentRect: NSRect(origin: .zero, size: windowSize),
+            styleMask: [.titled, .closable, .miniaturizable, .fullSizeContentView],
             backing: .buffered,
-            defer: false
+            defer: true
         )
         window.title = "Bespoke"
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.isOpaque = false
+        window.backgroundColor = .clear
+        window.isMovableByWindowBackground = false
         window.isReleasedWhenClosed = false
+        window.minSize = windowSize
+        window.maxSize = windowSize
         super.init(window: window)
         window.delegate = self
-        buildContent()
+        buildShell()
+        selectSection(initialSection)
+        hasBuiltInitialPane = true
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
 
     func show() {
-        refreshAll()
+        if !hasBuiltInitialPane {
+            rebuildCurrentPane()
+            hasBuiltInitialPane = true
+        }
         guard let window else { return }
-        // Refit AFTER refresh: the access row is taller with the grant button
-        // visible than with the granted indicator, and the height fit in
-        // buildContent() predates refresh. Without this the window keeps the
-        // taller size and the surplus sits below Quit as dead padding.
-        fitHeightToContent()
-        // Initial layout can opportunistically widen the window past the designed
-        // 340pt content width; pull it back — every state fits in 340.
-        fitWidthToContent()
-        window.center()
+        if !window.isVisible {
+            window.center()
+        }
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
-        accessTimer?.invalidate()
-        accessTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) {
-            [weak self] _ in
-            Task { @MainActor [weak self] in self?.refreshAccessRow() }
+        if accessObserverID == nil {
+            accessObserverID = AccessibilityMonitor.shared.addObserver { [weak self] _ in
+                self?.refreshAccessControls()
+            }
         }
+        if updateObserverID == nil {
+            updateObserverID = UpdateService.shared.addObserver { [weak self] in
+                self?.refreshUpdateControls()
+            }
+        }
+        refreshAccessControls()
+        refreshUpdateControls()
     }
 
     func windowDidBecomeKey(_ notification: Notification) {
-        refreshAccessRow()
+        refreshAccessControls()
     }
 
     func windowDidResignKey(_ notification: Notification) {
-        // A recording session tap swallows every keystroke system-wide; never leave one
-        // installed behind this window.
         cancelRecordings()
     }
 
     func windowWillClose(_ notification: Notification) {
-        accessTimer?.invalidate()
-        accessTimer = nil
+        if let id = accessObserverID {
+            AccessibilityMonitor.shared.removeObserver(id)
+            accessObserverID = nil
+        }
+        if let id = updateObserverID {
+            UpdateService.shared.removeObserver(id)
+            updateObserverID = nil
+        }
+        ModifierKeyPill.cancelActiveRecording()
         for pair in pairs.values { pair.stopSilently() }
-        onWindowClosed?()
+        pairs.removeAll()
+        window?.delegate = nil
+        let section = activeSection
+        let cb = onWindowClosed
+        onWindowClosed = nil
+        cb?(section)
     }
 
-    private func makeBrightnessControl() -> NSView {
-        brightnessCheckbox.target = self
-        brightnessCheckbox.action = #selector(brightnessToggled(_:))
-        brightnessCheckbox.font = .systemFont(ofSize: 13)
-        brightnessCheckbox.setAccessibilityLabel("Control external monitor brightness")
-        return brightnessCheckbox
-    }
+    // MARK: - Window Shell (Translucent Frosted Sidebar + Detail Pane)
 
-    /// Hover plus a 0–1000 ms delay slider. The delay is editable while hover
-    /// is off so it can be set before turning hover on.
-    private func makeHoverGroup() -> NSView {
-        let box = NSStackView()
-        box.orientation = .vertical
-        box.alignment = .centerX
-        box.spacing = 6
-
-        hoverCheckbox.target = self
-        hoverCheckbox.action = #selector(hoverToggled(_:))
-        hoverCheckbox.font = .systemFont(ofSize: 13)
-        box.addArrangedSubview(hoverCheckbox)
-
-        delaySlider.minValue = 0
-        delaySlider.maxValue = 1000
-        delaySlider.numberOfTickMarks = HoverDelay.allCases.count
-        delaySlider.allowsTickMarkValuesOnly = true
-        delaySlider.tickMarkPosition = .below
-        delaySlider.isContinuous = true
-        delaySlider.controlSize = .regular
-        delaySlider.target = self
-        delaySlider.action = #selector(delayChanged(_:))
-        delaySlider.setAccessibilityLabel("Hover delay")
-        delaySlider.translatesAutoresizingMaskIntoConstraints = false
-        delaySlider.widthAnchor.constraint(equalToConstant: 250).isActive = true
-
-        delayValue.font = .systemFont(ofSize: 11)
-        delayValue.textColor = .secondaryLabelColor
-        delayValue.alignment = .center
-
-        let sliderBox = NSStackView()
-        sliderBox.orientation = .vertical
-        sliderBox.alignment = .centerX
-        sliderBox.spacing = 2
-        sliderBox.addArrangedSubview(delaySlider)
-        sliderBox.addArrangedSubview(delayValue)
-        box.addArrangedSubview(sliderBox)
-        return box
-    }
-
-    private func refreshHoverControls() {
-        hoverCheckbox.state = store.hoverActivationEnabled ? .on : .off
-        delaySlider.integerValue = store.hoverActivationDelay.milliseconds
-        delayValue.stringValue = store.hoverActivationDelay.title
-        delaySlider.setAccessibilityValueDescription(store.hoverActivationDelay.title)
-    }
-
-    private func refreshBrightnessControl() {
-        brightnessCheckbox.state = store.externalBrightnessEnabled ? .on : .off
-    }
-
-    @objc private func brightnessToggled(_ sender: NSButton) {
-        let enabled = sender.state == .on
-        store.setExternalBrightnessEnabled(enabled)
-        if enabled { Permissions.ensureAccessibility() }
-        refreshBrightnessControl()
-        refreshAccessRow()
-    }
-
-    @objc private func hoverToggled(_ sender: NSButton) {
-        let enabled = sender.state == .on
-        store.setHoverActivationEnabled(enabled)
-        if enabled { Permissions.ensureAccessibility() }
-        refreshHoverControls()
-        refreshAccessRow()
-    }
-
-    @objc private func delayChanged(_ sender: NSSlider) {
-        let delay = HoverDelay.nearest(sender.integerValue)
-        sender.integerValue = delay.milliseconds
-        store.setHoverActivationDelay(delay)
-        refreshHoverControls()
-    }
-
-    // MARK: - Content
-
-    private func buildContent() {
+    private func buildShell() {
         guard let content = window?.contentView else { return }
-        let stack = NSStackView()
-        stack.orientation = .vertical
-        stack.spacing = 12
-        stack.edgeInsets = NSEdgeInsets(top: 16, left: 14, bottom: 16, right: 14)
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        content.addSubview(stack)
+        content.wantsLayer = true
+        content.layer?.backgroundColor = NSColor.clear.cgColor
+
+        let sidebar = TranslucentBackdropView(
+            material: .hudWindow,
+            darkTintAlpha: TranslucentBackdropView.uniformDarkTintAlpha + 0.08,
+            lightTintAlpha: 0.14)
+        sidebar.translatesAutoresizingMaskIntoConstraints = false
+
+        let detailBg = TranslucentBackdropView(
+            material: .hudWindow,
+            darkTintAlpha: TranslucentBackdropView.uniformDarkTintAlpha,
+            lightTintAlpha: TranslucentBackdropView.uniformLightTintAlpha)
+        detailBg.translatesAutoresizingMaskIntoConstraints = false
+
+        content.addSubview(sidebar)
+        content.addSubview(detailBg)
+
         NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: content.leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: content.trailingAnchor),
-            stack.topAnchor.constraint(equalTo: content.topAnchor),
-            stack.bottomAnchor.constraint(lessThanOrEqualTo: content.bottomAnchor),
+            sidebar.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            sidebar.topAnchor.constraint(equalTo: content.topAnchor),
+            sidebar.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+            sidebar.widthAnchor.constraint(equalToConstant: 192),
+
+            detailBg.leadingAnchor.constraint(equalTo: sidebar.trailingAnchor),
+            detailBg.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            detailBg.topAnchor.constraint(equalTo: content.topAnchor),
+            detailBg.bottomAnchor.constraint(equalTo: content.bottomAnchor),
         ])
 
-        for key in FunctionRowKey.allCases {
-            let keyRow = makeKeyRow(for: key)
-            stack.addArrangedSubview(keyRow)
-            // Fill the row so the field spans like the divider; without this the
-            // stack hugs rows to their minimum and leaves dead space on the right.
-            pinFullWidth(keyRow, in: stack)
+        buildSidebar(in: sidebar)
+        buildDetailHost(in: detailBg)
+    }
+
+    private func buildSidebar(in sidebar: NSView) {
+        let stack = NSStackView()
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 4
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        sidebar.addSubview(stack)
+
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: sidebar.leadingAnchor, constant: 10),
+            stack.trailingAnchor.constraint(equalTo: sidebar.trailingAnchor, constant: -10),
+            stack.topAnchor.constraint(equalTo: sidebar.topAnchor, constant: 46),
+        ])
+
+        func addItem(_ section: SettingsSection) {
+            let btn = SidebarRowButton(section: section)
+            btn.onSelect = { [weak self] s in self?.selectSection(s) }
+            sidebarButtons[section] = btn
+            stack.addArrangedSubview(btn)
+            btn.leadingAnchor.constraint(equalTo: stack.leadingAnchor).isActive = true
+            btn.trailingAnchor.constraint(equalTo: stack.trailingAnchor).isActive = true
         }
 
-        addSeparator(to: stack)
-        centeredRow(makeBrightnessControl(), in: stack)
-        let hoverGroup = makeHoverGroup()
-        stack.addArrangedSubview(hoverGroup)
-        pinFullWidth(hoverGroup, in: stack)
-        let picker = FnControlAppPicker(store: store)
-        picker.onHeightChange = { [weak self] in self?.fitHeightToContent() }
-        fnControlPicker = picker
-        stack.addArrangedSubview(picker)
-        addSeparator(to: stack)
-        let glideGroup = makeGlideGroup()
-        stack.addArrangedSubview(glideGroup)
-        pinFullWidth(glideGroup, in: stack)
-        addSeparator(to: stack)
+        func addGroupTitle(_ title: String) {
+            let spacer = NSView()
+            spacer.translatesAutoresizingMaskIntoConstraints = false
+            spacer.heightAnchor.constraint(equalToConstant: 14).isActive = true
+            stack.addArrangedSubview(spacer)
 
-        makeAccessibilityRow(in: stack)
-
-        launchCheckbox.target = self
-        launchCheckbox.action = #selector(launchToggled(_:))
-        centeredRow(launchCheckbox, in: stack)
-
-        let quitButton = NSButton(title: "", target: self, action: #selector(quit(_:)))
-        quitButton.bezelStyle = .rounded
-        // A `.rounded` bezel ignores `contentTintColor` for its title — red text
-        // needs an attributed title.
-        quitButton.attributedTitle = NSAttributedString(
-            string: "Quit Bespoke",
-            attributes: [
-                .foregroundColor: NSColor.systemRed,
-                .font: NSFont.systemFont(ofSize: 13),
+            let lbl = NSTextField(labelWithString: title)
+            lbl.font = .systemFont(ofSize: 13, weight: .medium)
+            lbl.textColor = .secondaryLabelColor
+            let wrap = NSView()
+            lbl.translatesAutoresizingMaskIntoConstraints = false
+            wrap.addSubview(lbl)
+            NSLayoutConstraint.activate([
+                lbl.leadingAnchor.constraint(equalTo: wrap.leadingAnchor, constant: 8),
+                lbl.topAnchor.constraint(equalTo: wrap.topAnchor),
+                lbl.bottomAnchor.constraint(equalTo: wrap.bottomAnchor, constant: -1),
             ])
-        centeredRow(quitButton, in: stack)
+            stack.addArrangedSubview(wrap)
+            stack.setCustomSpacing(4, after: wrap)
+        }
 
-        contentStack = stack
-        fitHeightToContent()
+        addItem(.general)
+
+        addGroupTitle("Input")
+        addItem(.keyboard)
+        addItem(.trackpad)
+
+        addGroupTitle("Workspace")
+        addItem(.windows)
+        addItem(.display)
+
+        addGroupTitle("System")
+        addItem(.menuBar)
+        addItem(.stats)
     }
 
-    /// Sizes the window to its content so the bottom padding matches the top exactly.
-    /// Width is fixed by design (340pt content); height follows the stack.
-    private func fitHeightToContent() {
-        guard let window, let stack = contentStack else { return }
-        window.layoutIfNeeded()
-        var frame = window.frame
-        let contentHeight = window.contentRect(forFrameRect: frame).height
-        let delta = stack.fittingSize.height - contentHeight
-        guard abs(delta) > 0.5 else { return }
-        frame.size.height += delta
-        frame.origin.y -= delta
-        window.setFrame(frame, display: false)
+    private func buildDetailHost(in host: NSView) {
+        detailHeaderContainer.translatesAutoresizingMaskIntoConstraints = false
+        host.addSubview(detailHeaderContainer)
+
+        detailScroll.drawsBackground = false
+        detailScroll.borderType = .noBorder
+        detailScroll.hasVerticalScroller = true
+        detailScroll.autohidesScrollers = true
+        detailScroll.translatesAutoresizingMaskIntoConstraints = false
+        detailDocument.translatesAutoresizingMaskIntoConstraints = false
+        detailScroll.documentView = detailDocument
+        host.addSubview(detailScroll)
+
+        NSLayoutConstraint.activate([
+            detailHeaderContainer.leadingAnchor.constraint(equalTo: host.leadingAnchor),
+            detailHeaderContainer.trailingAnchor.constraint(equalTo: host.trailingAnchor),
+            detailHeaderContainer.topAnchor.constraint(equalTo: host.topAnchor),
+            detailHeaderContainer.heightAnchor.constraint(equalToConstant: 52),
+
+            detailScroll.leadingAnchor.constraint(equalTo: host.leadingAnchor),
+            detailScroll.trailingAnchor.constraint(equalTo: host.trailingAnchor),
+            detailScroll.topAnchor.constraint(equalTo: detailHeaderContainer.bottomAnchor),
+            detailScroll.bottomAnchor.constraint(equalTo: host.bottomAnchor),
+
+            detailDocument.leadingAnchor.constraint(equalTo: detailScroll.contentView.leadingAnchor),
+            detailDocument.trailingAnchor.constraint(equalTo: detailScroll.contentView.trailingAnchor),
+            detailDocument.topAnchor.constraint(equalTo: detailScroll.contentView.topAnchor),
+        ])
     }
 
-    private func fitWidthToContent() {
-        guard let window else { return }
-        var frame = window.frame
-        let contentWidth = window.contentRect(forFrameRect: frame).width
-        let delta = 340 - contentWidth
-        guard abs(delta) > 0.5 else { return }
-        frame.size.width += delta
-        window.setFrame(frame, display: false)
+    private func selectSection(_ section: SettingsSection) {
+        cancelRecordings()
+        activeSection = section
+        for (s, btn) in sidebarButtons {
+            btn.isSelected = (s == section)
+        }
+        rebuildCurrentPane()
     }
 
-    private func addSeparator(to stack: NSStackView) {
-        let divider = NSBox()
-        divider.boxType = .separator
-        stack.addArrangedSubview(divider)
-        divider.leadingAnchor.constraint(equalTo: stack.leadingAnchor, constant: 14).isActive = true
-        divider.trailingAnchor.constraint(equalTo: stack.trailingAnchor, constant: -14).isActive = true
+    private func rebuildCurrentPane(preserveScroll: Bool = false) {
+        let savedScroll = detailScroll.contentView.bounds.origin
+
+        for sub in detailHeaderContainer.subviews { sub.removeFromSuperview() }
+        let badge = IconBadgeView(
+            symbolName: activeSection.symbolName, tint: activeSection.badgeColor, size: 22)
+        let titleLbl = NSTextField(labelWithString: activeSection.title)
+        titleLbl.font = .systemFont(ofSize: 15, weight: .semibold)
+        titleLbl.textColor = .labelColor
+        let headerRow = NSStackView(views: [badge, titleLbl])
+        headerRow.orientation = .horizontal
+        headerRow.alignment = .centerY
+        headerRow.spacing = 9
+        headerRow.translatesAutoresizingMaskIntoConstraints = false
+        detailHeaderContainer.addSubview(headerRow)
+        NSLayoutConstraint.activate([
+            headerRow.leadingAnchor.constraint(equalTo: detailHeaderContainer.leadingAnchor, constant: 20),
+            headerRow.centerYAnchor.constraint(equalTo: detailHeaderContainer.centerYAnchor, constant: 4),
+        ])
+
+        swishResetButton = nil
+        let rightActions = NSStackView()
+        rightActions.orientation = .horizontal
+        rightActions.alignment = .centerY
+        rightActions.spacing = 8
+        rightActions.translatesAutoresizingMaskIntoConstraints = false
+
+        if activeSection == .windows {
+            let resetPill = SubtlePillButton(
+                title: "Reset", symbolName: "arrow.counterclockwise", role: .neutral)
+            resetPill.toolTip = "Reset all Windows gestures to defaults"
+            resetPill.isHidden = !store.swishConfig.enabled
+            resetPill.onClick = { [weak self] in self?.resetSwishConfig() }
+            rightActions.addArrangedSubview(resetPill)
+            swishResetButton = resetPill
+        }
+
+        let guideTitle = activeSection == .general ? "Tour" : "Guide"
+        let guidePill = SubtlePillButton(
+            title: guideTitle, symbolName: "play.circle", role: .neutral)
+        guidePill.toolTip = "See how \(activeSection.title) works"
+        let targetSection = activeSection
+        guidePill.onClick = { [weak self] in self?.openGuide(for: targetSection) }
+        rightActions.addArrangedSubview(guidePill)
+
+        detailHeaderContainer.addSubview(rightActions)
+        NSLayoutConstraint.activate([
+            rightActions.trailingAnchor.constraint(
+                equalTo: detailHeaderContainer.trailingAnchor, constant: -20),
+            rightActions.centerYAnchor.constraint(equalTo: headerRow.centerYAnchor),
+        ])
+
+        pairs.removeAll()
+        accessImage = nil
+        accessText = nil
+        accessButton = nil
+        updateStatusLabel = nil
+        updateActionStack = nil
+        for sub in detailDocument.subviews { sub.removeFromSuperview() }
+
+        let page = NSStackView()
+        page.orientation = .vertical
+        page.alignment = .leading
+        page.spacing = 12
+        page.edgeInsets = NSEdgeInsets(top: 6, left: 20, bottom: 22, right: 20)
+        page.translatesAutoresizingMaskIntoConstraints = false
+        detailDocument.addSubview(page)
+        NSLayoutConstraint.activate([
+            page.leadingAnchor.constraint(equalTo: detailDocument.leadingAnchor),
+            page.trailingAnchor.constraint(equalTo: detailDocument.trailingAnchor),
+            page.topAnchor.constraint(equalTo: detailDocument.topAnchor),
+            page.bottomAnchor.constraint(equalTo: detailDocument.bottomAnchor),
+        ])
+
+        switch activeSection {
+        case .general: buildGeneralPane(in: page)
+        case .keyboard: buildKeyboardPane(in: page)
+        case .trackpad: buildTrackpadPane(in: page)
+        case .windows: buildWindowsPane(in: page)
+        case .display: buildDisplayPane(in: page)
+        case .menuBar: buildMenuBarPane(in: page)
+        case .stats: buildStatsPane(in: page)
+        }
+
+        if preserveScroll {
+            detailDocument.layoutSubtreeIfNeeded()
+            detailScroll.contentView.scroll(to: savedScroll)
+        } else {
+            detailScroll.contentView.scroll(to: .zero)
+        }
     }
 
-    /// Pins a row to the stack's padded width. A width anchor would include the
-    /// stack's own edge insets and bleed past the padding — edge pins don't.
-    private func pinFullWidth(_ row: NSView, in stack: NSStackView) {
-        row.leadingAnchor.constraint(equalTo: stack.leadingAnchor, constant: 42).isActive = true
-        row.trailingAnchor.constraint(equalTo: stack.trailingAnchor, constant: -42).isActive = true
+    private func addCard(_ card: SettingsCard, to page: NSStackView) {
+        page.addArrangedSubview(card)
+        card.leadingAnchor.constraint(equalTo: page.leadingAnchor, constant: 20).isActive = true
+        card.trailingAnchor.constraint(equalTo: page.trailingAnchor, constant: -20).isActive = true
     }
 
-    private func makeKeyRow(for key: FunctionRowKey) -> NSView {
-        let line = NSStackView()
-        line.orientation = .horizontal
-        line.spacing = 8
-        line.alignment = .centerY
-        line.translatesAutoresizingMaskIntoConstraints = false
+    @discardableResult
+    private func addSectionHeader(
+        _ title: String, to page: NSStackView, isFirst: Bool = false
+    ) -> NSView {
+        let header = makeSectionHeader(title, topPadding: isFirst ? 2 : 10)
+        page.addArrangedSubview(header)
+        header.leadingAnchor.constraint(equalTo: page.leadingAnchor, constant: 20).isActive = true
+        header.trailingAnchor.constraint(equalTo: page.trailingAnchor, constant: -20).isActive = true
+        page.setCustomSpacing(6, after: header)
+        return header
+    }
 
-        let title = NSTextField(labelWithString: key.title)
-        title.font = .systemFont(ofSize: 12)
-        title.setContentHuggingPriority(.required, for: .horizontal)
-        line.addArrangedSubview(title)
+    // MARK: - Pane: General
+
+    private func buildGeneralPane(in page: NSStackView) {
+        let card = SettingsCard()
+
+        let loginRow = SettingsToggleRow(title: "Launch at login")
+        loginRow.isOn = LaunchAtLogin.isEnabled
+        loginRow.onToggle = { [weak loginRow] enabled in
+            LaunchAtLogin.set(enabled)
+            loginRow?.isOn = LaunchAtLogin.isEnabled
+        }
+        card.addRow(loginRow)
+        card.addRow(makeAccessibilityCardRow())
+        addCard(card, to: page)
+
+        // Updates
+        addSectionHeader("Updates", to: page)
+        let updatesCard = SettingsCard()
+
+        let autoUpdateRow = SettingsToggleRow(title: "Automatically check for updates")
+        autoUpdateRow.isOn = store.autoCheckUpdates
+        autoUpdateRow.onToggle = { [weak self] on in
+            self?.store.setAutoCheckUpdates(on)
+        }
+        updatesCard.addRow(autoUpdateRow)
+        updatesCard.addRow(makeCheckUpdatesRow())
+        addCard(updatesCard, to: page)
+
+        // About & Support
+        addSectionHeader("About", to: page)
+        let aboutCard = SettingsCard()
+        aboutCard.addRow(
+            makeActionLinkRow(
+                title: "Changelog",
+                buttonTitle: "View",
+                symbolName: "list.bullet.rectangle"
+            ) { [weak self] in
+                self?.openChangelog()
+            }
+        )
+        aboutCard.addRow(
+            makeActionLinkRow(
+                title: "Send feedback",
+                buttonTitle: "GitHub Issue",
+                symbolName: "arrow.up.right"
+            ) {
+                NSWorkspace.shared.open(UpdateService.shared.feedbackURL)
+            }
+        )
+        addCard(aboutCard, to: page)
+
+        // Quiet cohesive footer with Bespoke glyph, version, and matching Quit pill
+        let footer = NSView()
+        footer.translatesAutoresizingMaskIntoConstraints = false
+
+        let glyph = NSImageView(image: BespokeGlyphs.appIconTemplate(size: 14))
+        glyph.contentTintColor = .tertiaryLabelColor
+        glyph.imageScaling = .scaleProportionallyDown
+        glyph.translatesAutoresizingMaskIntoConstraints = false
+
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.1"
+        let versionLbl = NSTextField(labelWithString: "Bespoke \(version)")
+        versionLbl.font = .monospacedDigitSystemFont(ofSize: 11.5, weight: .regular)
+        versionLbl.textColor = .tertiaryLabelColor
+
+        let leftStack = NSStackView(views: [glyph, versionLbl])
+        leftStack.orientation = .horizontal
+        leftStack.alignment = .centerY
+        leftStack.spacing = 7
+        leftStack.translatesAutoresizingMaskIntoConstraints = false
+
+        let quitPill = SubtlePillButton(title: "Quit Bespoke", role: .destructive)
+        quitPill.onClick = { NSApp.terminate(nil) }
+
+        footer.addSubview(leftStack)
+        footer.addSubview(quitPill)
+
+        NSLayoutConstraint.activate([
+            glyph.widthAnchor.constraint(equalToConstant: 14),
+            glyph.heightAnchor.constraint(equalToConstant: 14),
+            leftStack.leadingAnchor.constraint(equalTo: footer.leadingAnchor, constant: 4),
+            leftStack.centerYAnchor.constraint(equalTo: footer.centerYAnchor),
+            quitPill.trailingAnchor.constraint(equalTo: footer.trailingAnchor),
+            quitPill.topAnchor.constraint(equalTo: footer.topAnchor, constant: 6),
+            quitPill.bottomAnchor.constraint(equalTo: footer.bottomAnchor),
+        ])
+
+        page.addArrangedSubview(footer)
+        footer.leadingAnchor.constraint(equalTo: page.leadingAnchor, constant: 20).isActive = true
+        footer.trailingAnchor.constraint(equalTo: page.trailingAnchor, constant: -20).isActive = true
+
+        refreshAccessControls()
+        refreshUpdateControls()
+    }
+
+    private func makeCheckUpdatesRow() -> NSView {
+        let container = NSView()
+        let row = NSStackView()
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        row.spacing = 10
+        row.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(row)
+
+        let title = NSTextField(labelWithString: "Check for updates")
+        title.font = .systemFont(ofSize: 13)
+        title.textColor = .labelColor
+        row.addArrangedSubview(title)
 
         let spacer = NSView()
         spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        spacer.setContentCompressionResistancePriority(.fittingSizeCompression, for: .horizontal)
-        line.addArrangedSubview(spacer)
+        row.addArrangedSubview(spacer)
 
-        let pair = ActionPairView(frame: .zero)
-        pair.onCommit = { [weak self] assignment in self?.commit(assignment, for: key) }
-        pair.setContentHuggingPriority(.required, for: .horizontal)
-        line.addArrangedSubview(pair)
-        pairs[key] = pair
+        let status = NSTextField(labelWithString: "")
+        status.font = .systemFont(ofSize: 12, weight: .regular)
+        status.textColor = .secondaryLabelColor
+        status.isHidden = true
+        row.addArrangedSubview(status)
+        updateStatusLabel = status
 
-        let container = NSView()
-        container.addSubview(line)
+        let actions = NSStackView()
+        actions.orientation = .horizontal
+        actions.alignment = .centerY
+        actions.spacing = 6
+        row.addArrangedSubview(actions)
+        updateActionStack = actions
+
         NSLayoutConstraint.activate([
-            line.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            line.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            line.topAnchor.constraint(equalTo: container.topAnchor),
-            line.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+            row.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 14),
+            row.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -14),
+            row.topAnchor.constraint(equalTo: container.topAnchor, constant: 10),
+            row.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -10),
         ])
         return container
     }
 
-    /// A hugging line wrapped in a full-width container pinned to the stack and
-    /// hard-centered — the same pattern the key rows use. Deterministic regardless
-    /// of how wide the line's content gets.
-    private func centeredRow(_ line: NSView, in stack: NSStackView) {
+    private func makeActionLinkRow(
+        title: String,
+        buttonTitle: String,
+        symbolName: String?,
+        onClick: @escaping () -> Void
+    ) -> NSView {
         let container = NSView()
-        line.translatesAutoresizingMaskIntoConstraints = false
-        container.addSubview(line)
+        let row = NSStackView()
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        row.spacing = 10
+        row.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(row)
+
+        let titleLbl = NSTextField(labelWithString: title)
+        titleLbl.font = .systemFont(ofSize: 13)
+        titleLbl.textColor = .labelColor
+        row.addArrangedSubview(titleLbl)
+
+        let spacer = NSView()
+        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        row.addArrangedSubview(spacer)
+
+        let btn = SubtlePillButton(title: buttonTitle, symbolName: symbolName, role: .neutral)
+        btn.onClick = onClick
+        row.addArrangedSubview(btn)
+
         NSLayoutConstraint.activate([
-            line.centerXAnchor.constraint(equalTo: container.centerXAnchor),
-            line.topAnchor.constraint(equalTo: container.topAnchor),
-            line.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+            row.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 14),
+            row.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -14),
+            row.topAnchor.constraint(equalTo: container.topAnchor, constant: 10),
+            row.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -10),
         ])
-        stack.addArrangedSubview(container)
-        pinFullWidth(container, in: stack)
+        return container
     }
 
-    /// Instant on the left, Native on the right. Same 250pt well as the hover delay.
-    private func makeGlideGroup() -> NSView {
-        let box = NSStackView()
-        box.orientation = .vertical
-        box.alignment = .centerX
-        box.spacing = 6
+    private func makeAccessibilityCardRow() -> NSView {
+        let container = NSView()
+        let row = NSStackView()
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        row.spacing = 8
+        row.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(row)
 
-        let title = NSTextField(labelWithString: "Space switching speed")
+        let title = NSTextField(labelWithString: "Accessibility")
         title.font = .systemFont(ofSize: 13)
-        box.addArrangedSubview(title)
+        title.textColor = .labelColor
+        row.addArrangedSubview(title)
 
-        glideSlider.minValue = Double(GlideSpeed.native.rawValue)
-        glideSlider.maxValue = Double(GlideSpeed.instant.rawValue)
-        glideSlider.numberOfTickMarks = GlideSpeed.allCases.count
-        glideSlider.allowsTickMarkValuesOnly = true
-        glideSlider.tickMarkPosition = .below
-        glideSlider.isContinuous = true
-        glideSlider.controlSize = .regular
-        glideSlider.target = self
-        glideSlider.action = #selector(glideChanged(_:))
-        glideSlider.setAccessibilityLabel("Space switching speed")
-        glideSlider.translatesAutoresizingMaskIntoConstraints = false
-        glideSlider.widthAnchor.constraint(equalToConstant: 250).isActive = true
+        let spacer = NSView()
+        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        row.addArrangedSubview(spacer)
 
-        glideValue.font = .systemFont(ofSize: 11)
-        glideValue.textColor = .secondaryLabelColor
-        glideValue.alignment = .center
+        let img = NSImageView()
+        img.image = NSImage(
+            systemSymbolName: "checkmark.circle.fill", accessibilityDescription: "Granted")
+        img.contentTintColor = .systemGreen
+        img.translatesAutoresizingMaskIntoConstraints = false
+        img.widthAnchor.constraint(equalToConstant: 16).isActive = true
+        img.heightAnchor.constraint(equalToConstant: 16).isActive = true
 
-        let sliderBox = NSStackView()
-        sliderBox.orientation = .vertical
-        sliderBox.alignment = .centerX
-        sliderBox.spacing = 2
-        sliderBox.addArrangedSubview(glideSlider)
-        sliderBox.addArrangedSubview(glideValue)
-        box.addArrangedSubview(sliderBox)
-        return box
+        let lbl = NSTextField(labelWithString: "Granted")
+        lbl.font = .systemFont(ofSize: 12.5, weight: .medium)
+        lbl.textColor = .systemGreen
+
+        let btn = SubtlePillButton(title: "Grant…", role: .neutral)
+        btn.onClick = { [weak self] in self?.openAccessibility() }
+
+        row.addArrangedSubview(img)
+        row.addArrangedSubview(lbl)
+        row.addArrangedSubview(btn)
+
+        self.accessImage = img
+        self.accessText = lbl
+        self.accessButton = btn
+
+        NSLayoutConstraint.activate([
+            row.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 14),
+            row.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -14),
+            row.topAnchor.constraint(equalTo: container.topAnchor, constant: 10),
+            row.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -10),
+        ])
+        return container
     }
 
-    /// Accessibility as one centered line — "Accessibility: ✓ Granted", or just
-    /// "Accessibility: [Grant Access…]" when not granted.
-    private func makeAccessibilityRow(in stack: NSStackView) {
-        accessImage.imageScaling = .scaleProportionallyDown
-        accessImage.translatesAutoresizingMaskIntoConstraints = false
-        accessImage.widthAnchor.constraint(equalToConstant: 16).isActive = true
-        accessImage.heightAnchor.constraint(equalToConstant: 16).isActive = true
+    // MARK: - Pane: Keyboard
 
-        accessText.font = .systemFont(ofSize: 12)
-
-        accessButton.target = self
-        accessButton.action = #selector(openAccessibility(_:))
-        accessButton.setButtonType(.momentaryPushIn)
-        accessButton.bezelStyle = .rounded
-
-        let line = NSStackView()
-        line.orientation = .horizontal
-        line.spacing = 6
-        line.alignment = .centerY
-        let accessTitle = NSTextField(labelWithString: "Accessibility:")
-        accessTitle.font = .systemFont(ofSize: 12)
-        line.addArrangedSubview(accessTitle)
-        line.addArrangedSubview(accessImage)
-        line.addArrangedSubview(accessText)
-        line.addArrangedSubview(accessButton)
-        centeredRow(line, in: stack)
+    private func buildKeyboardPane(in page: NSStackView) {
+        AppShortcuts.preloadNames()
+        addSectionHeader("Function row", to: page, isFirst: true)
+        let fnCard = SettingsCard()
+        for key in FunctionRowKey.allCases {
+            fnCard.addRow(makeFunctionKeyRow(for: key))
+        }
+        addCard(fnCard, to: page)
     }
 
-    // MARK: - State
+    private func makeFunctionKeyRow(for key: FunctionRowKey) -> NSView {
+        let container = NSView()
+        let row = NSStackView()
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        row.spacing = 10
+        row.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(row)
 
-    private func refreshAll() {
-        for key in FunctionRowKey.allCases { refreshRow(for: key) }
-        launchCheckbox.state = LaunchAtLogin.isEnabled ? .on : .off
-        refreshHoverControls()
-        refreshBrightnessControl()
-        fnControlPicker?.rebuild()
-        refreshGlideControls()
-        refreshAccessRow()
+        let title = NSTextField(labelWithString: key.title)
+        title.font = .systemFont(ofSize: 13)
+        title.textColor = .labelColor
+        row.addArrangedSubview(title)
+
+        let spacer = NSView()
+        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        row.addArrangedSubview(spacer)
+
+        let pair = ActionPairView(frame: .zero)
+        pair.onCommit = { [weak self] assignment in self?.commit(assignment, for: key) }
+        pair.display(store.assignment(for: key))
+        pairs[key] = pair
+        row.addArrangedSubview(pair)
+
+        NSLayoutConstraint.activate([
+            row.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 14),
+            row.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -14),
+            row.topAnchor.constraint(equalTo: container.topAnchor, constant: 9),
+            row.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -9),
+        ])
+        return container
     }
 
-    private func refreshRow(for key: FunctionRowKey) {
-        pairs[key]?.display(store.assignment(for: key))
+    // MARK: - Pane: Trackpad
+
+    private func buildTrackpadPane(in page: NSStackView) {
+        addSectionHeader("Spaces", to: page, isFirst: true)
+        let spaceCard = SettingsCard()
+        let glideRow = SettingsSliderRow(
+            title: "Switching speed",
+            min: Double(GlideSpeed.native.rawValue),
+            max: Double(GlideSpeed.instant.rawValue),
+            ticks: GlideSpeed.allCases.count
+        )
+        glideRow.setValue(store.glideSpeed.sliderPosition, badgeText: store.glideSpeed.title)
+        glideRow.onChange = { [weak self, weak glideRow] pos in
+            guard let self else { return }
+            let speed = GlideSpeed.from(sliderPosition: pos)
+            self.store.setGlideSpeed(speed)
+            glideRow?.setValue(speed.sliderPosition, badgeText: speed.title)
+        }
+        spaceCard.addRow(glideRow)
+        addCard(spaceCard, to: page)
+
+        addSectionHeader("Edge sliders", to: page)
+        let edgeCard = SettingsCard()
+        let cfg = store.edgeSliderConfig
+
+        let enableRow = SettingsToggleRow(title: "Enable edge sliders")
+        enableRow.isOn = cfg.enabled
+        enableRow.onToggle = { [weak self] on in
+            guard let self else { return }
+            var next = self.store.edgeSliderConfig
+            next.enabled = on
+            self.store.setEdgeSliderConfig(next)
+            if on && !AccessibilityMonitor.shared.isTrusted { Permissions.ensureAccessibility() }
+        }
+        edgeCard.addRow(enableRow)
+
+        let functions = EdgeSliderFunction.allCases
+        let leftRow = SettingsPopupRow(title: "Left edge", items: functions.map(\.title))
+        leftRow.select(index: functions.firstIndex(of: cfg.leftFunction) ?? 0)
+        leftRow.onSelectIndex = { [weak self] idx in
+            guard let self, idx < functions.count else { return }
+            var next = self.store.edgeSliderConfig
+            next.leftFunction = functions[idx]
+            self.store.setEdgeSliderConfig(next)
+        }
+        edgeCard.addRow(leftRow)
+
+        let rightRow = SettingsPopupRow(title: "Right edge", items: functions.map(\.title))
+        rightRow.select(index: functions.firstIndex(of: cfg.rightFunction) ?? 1)
+        rightRow.onSelectIndex = { [weak self] idx in
+            guard let self, idx < functions.count else { return }
+            var next = self.store.edgeSliderConfig
+            next.rightFunction = functions[idx]
+            self.store.setEdgeSliderConfig(next)
+        }
+        edgeCard.addRow(rightRow)
+
+        let widths = EdgeWidthPreset.allCases
+        let widthRow = SettingsPopupRow(title: "Strip width", items: widths.map(\.title))
+        widthRow.select(index: widths.firstIndex(of: cfg.edgeWidth) ?? 1)
+        widthRow.onSelectIndex = { [weak self] idx in
+            guard let self, idx < widths.count else { return }
+            var next = self.store.edgeSliderConfig
+            next.edgeWidth = widths[idx]
+            self.store.setEdgeSliderConfig(next)
+        }
+        edgeCard.addRow(widthRow)
+
+        let sens = EdgeSensitivityPreset.allCases
+        let sensRow = SettingsPopupRow(title: "Sensitivity", items: sens.map(\.title))
+        sensRow.select(index: sens.firstIndex(of: cfg.sensitivity) ?? 1)
+        sensRow.onSelectIndex = { [weak self] idx in
+            guard let self, idx < sens.count else { return }
+            var next = self.store.edgeSliderConfig
+            next.sensitivity = sens[idx]
+            self.store.setEdgeSliderConfig(next)
+        }
+        edgeCard.addRow(sensRow)
+
+        let hapticRow = SettingsToggleRow(title: "Haptic feedback")
+        hapticRow.isOn = cfg.hapticsEnabled
+        hapticRow.onToggle = { [weak self] on in
+            guard let self else { return }
+            var next = self.store.edgeSliderConfig
+            next.hapticsEnabled = on
+            self.store.setEdgeSliderConfig(next)
+        }
+        edgeCard.addRow(hapticRow)
+
+        let cooldownRow = SettingsNumericSliderRow(
+            title: "Typing cooldown",
+            sliderMin: 0,
+            sliderMax: 700,
+            ticks: 8,
+            sliderStep: 100,
+            inputSpec: .init(unit: "ms", allowDecimals: false, minValue: 0, maxValue: 5000)
+        )
+        cooldownRow.setValue(Double(cfg.typingCooldownMs))
+        cooldownRow.onValueChange = { [weak self] val in
+            guard let self else { return }
+            var next = self.store.edgeSliderConfig
+            next.typingCooldownMs = Int(val.rounded())
+            self.store.setEdgeSliderConfig(next)
+        }
+        edgeCard.addRow(cooldownRow)
+
+        addCard(edgeCard, to: page)
+    }
+
+    // MARK: - Pane: Windows (Reworked Alcove + Swish Visual Design)
+
+    private final class WeakViewBox {
+        weak var view: NSView?
+        init(_ view: NSView) { self.view = view }
+    }
+
+    private func buildWindowsPane(in page: NSStackView) {
+        let swish = store.swishConfig
+
+        // 1. Core Gesture Behavior
+        let behaviorCard = SettingsCard()
+        var swishCollapsibleViews: [WeakViewBox] = []
+
+        let swishToggle = SettingsToggleRow(title: "Titlebar gestures")
+        swishToggle.isOn = swish.enabled
+        swishToggle.onToggle = { [weak self, weak behaviorCard, weak page] on in
+            guard let self else { return }
+            var next = self.store.swishConfig
+            next.enabled = on
+            self.store.setSwishConfig(next)
+            if on && !AccessibilityMonitor.shared.isTrusted { Permissions.ensureAccessibility() }
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.18
+                ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                ctx.allowsImplicitAnimation = true
+                behaviorCard?.setSubrowsCollapsed(!on)
+                for box in swishCollapsibleViews {
+                    box.view?.isHidden = !on
+                }
+                self.swishResetButton?.isHidden = !on
+                page?.layoutSubtreeIfNeeded()
+            }
+        }
+        behaviorCard.addRow(swishToggle)
+
+        let sensRow = SettingsSliderRow(
+            title: "Sensitivity", min: 0, max: Double(SwishSensitivity.allCases.count - 1),
+            ticks: SwishSensitivity.allCases.count)
+        sensRow.setValue(swish.sensitivity.rawValue, badgeText: swish.sensitivity.title)
+        sensRow.onChange = { [weak self, weak sensRow] idx in
+            guard let self, let level = SwishSensitivity(rawValue: idx) else { return }
+            var next = self.store.swishConfig
+            next.sensitivity = level
+            self.store.setSwishConfig(next)
+            sensRow?.setValue(level.rawValue, badgeText: level.title)
+        }
+        behaviorCard.addRow(sensRow)
+
+        let cancelRow = SettingsNumericSliderRow(
+            title: "Cancel timeout",
+            sliderMin: 0,
+            sliderMax: Double(Self.cancelTimeoutStops.count - 1),
+            ticks: Self.cancelTimeoutStops.count,
+            stops: Self.cancelTimeoutStops,
+            inputSpec: .init(
+                unit: "s",
+                allowDecimals: true,
+                minValue: 0,
+                minPositiveValue: 0.15,
+                maxValue: 30.0,
+                zeroText: "Off"
+            )
+        )
+        cancelRow.setValue(swish.cancelTimeoutSeconds)
+        cancelRow.onValueChange = { [weak self] seconds in
+            guard let self else { return }
+            var next = self.store.swishConfig
+            next.cancelTimeoutSeconds = seconds
+            self.store.setSwishConfig(next)
+        }
+        behaviorCard.addRow(cancelRow)
+
+        let tooltipToggle = SettingsToggleRow(title: "Show tooltips")
+        tooltipToggle.isOn = swish.showTooltips
+        tooltipToggle.onToggle = { [weak self] on in
+            guard let self else { return }
+            var next = self.store.swishConfig
+            next.showTooltips = on
+            self.store.setSwishConfig(next)
+        }
+        behaviorCard.addRow(tooltipToggle)
+
+        let hideCursorToggle = SettingsToggleRow(title: "Hide cursor while gesturing")
+        hideCursorToggle.isOn = swish.hideCursor
+        hideCursorToggle.onToggle = { [weak self] on in
+            guard let self else { return }
+            var next = self.store.swishConfig
+            next.hideCursor = on
+            self.store.setSwishConfig(next)
+        }
+        behaviorCard.addRow(hideCursorToggle)
+
+        let animToggle = SettingsToggleRow(title: "Animate window move")
+        animToggle.isOn = swish.animateResize
+        animToggle.onToggle = { [weak self] on in
+            guard let self else { return }
+            var next = self.store.swishConfig
+            next.animateResize = on
+            self.store.setSwishConfig(next)
+        }
+        behaviorCard.addRow(animToggle)
+
+        let hapticToggle = SettingsToggleRow(title: "Haptic feedback")
+        hapticToggle.isOn = swish.hapticsEnabled
+        hapticToggle.onToggle = { [weak self] on in
+            guard let self else { return }
+            var next = self.store.swishConfig
+            next.hapticsEnabled = on
+            self.store.setSwishConfig(next)
+        }
+        behaviorCard.addRow(hapticToggle)
+        behaviorCard.setSubrowsCollapsed(!swish.enabled)
+        addCard(behaviorCard, to: page)
+
+        // 2. Snapping (Visual Tooltip Icons + Inline Single-Modifier Pill + Slide-Out Almost Max Slider)
+        let snapHeader = addSectionHeader("Snapping", to: page)
+        snapHeader.isHidden = !swish.enabled
+        swishCollapsibleViews.append(WeakViewBox(snapHeader))
+
+        let snapCard = SettingsCard()
+
+        func bindRow(
+            title: String,
+            keyPath: WritableKeyPath<SwishConfig, SwishActionBinding>,
+            options: [SwishAction]
+        ) -> SwishActionRow {
+            SwishActionRow(
+                title: title,
+                binding: swish[keyPath: keyPath],
+                options: options
+            ) { [weak self] updated in
+                guard let self else { return }
+                var next = self.store.swishConfig
+                next[keyPath: keyPath] = updated
+                self.store.setSwishConfig(next)
+            }
+        }
+
+        func bindGroupRow(
+            title: String,
+            imageProvider: @escaping (Bool) -> NSImage,
+            keyPath: WritableKeyPath<SwishConfig, SwishGroupBinding>
+        ) -> SwishGroupRow {
+            SwishGroupRow(
+                title: title,
+                group: swish[keyPath: keyPath],
+                imageProvider: imageProvider
+            ) { [weak self] updated in
+                guard let self else { return }
+                var next = self.store.swishConfig
+                next[keyPath: keyPath] = updated
+                self.store.setSwishConfig(next)
+            }
+        }
+
+        snapCard.addRow(bindRow(title: "Double-tap", keyPath: \.doubleTap, options: SwishAction.snapPickerOptions))
+        snapCard.addRow(bindRow(title: "Swipe up", keyPath: \.swipeUp, options: SwishAction.snapPickerOptions))
+        snapCard.addRow(bindRow(title: "Swipe up", keyPath: \.swipeUpAlt, options: SwishAction.snapPickerOptions))
+        snapCard.addRow(bindRow(title: "Swipe left", keyPath: \.swipeLeft, options: SwishAction.snapPickerOptions))
+        snapCard.addRow(bindRow(title: "Swipe right", keyPath: \.swipeRight, options: SwishAction.snapPickerOptions))
+        snapCard.addRow(bindRow(title: "Swipe down", keyPath: \.swipeDown, options: SwishAction.snapPickerOptions))
+        snapCard.addRow(
+            bindGroupRow(
+                title: "Quarters",
+                imageProvider: { BespokeGlyphs.swishGridIcon(columns: 2, rows: 2, isDisabled: $0) },
+                keyPath: \.quarters
+            ))
+        snapCard.addRow(
+            bindGroupRow(
+                title: "Thirds",
+                imageProvider: { BespokeGlyphs.swishGridIcon(columns: 3, rows: 1, isDisabled: $0) },
+                keyPath: \.thirds
+            ))
+        snapCard.addRow(
+            bindGroupRow(
+                title: "Sixths",
+                imageProvider: { BespokeGlyphs.swishGridIcon(columns: 3, rows: 2, isDisabled: $0) },
+                keyPath: \.sixths
+            ))
+        snapCard.isHidden = !swish.enabled
+        addCard(snapCard, to: page)
+        swishCollapsibleViews.append(WeakViewBox(snapCard))
+
+        // 3. Window & Display Actions
+        let actionsHeader = addSectionHeader("Actions", to: page)
+        actionsHeader.isHidden = !swish.enabled
+        swishCollapsibleViews.append(WeakViewBox(actionsHeader))
+        let actionsCard = SettingsCard()
+
+        actionsCard.addRow(bindRow(title: "Pinch in", keyPath: \.pinchIn, options: SwishAction.windowActionPickerOptions))
+        actionsCard.addRow(bindRow(title: "Double pinch in", keyPath: \.pinchInTwice, options: SwishAction.windowActionPickerOptions))
+        actionsCard.addRow(bindRow(title: "Pinch out", keyPath: \.pinchOut, options: SwishAction.windowActionPickerOptions))
+        actionsCard.addRow(bindRow(title: "Swipe down", keyPath: \.swipeDownAlt, options: SwishAction.windowActionPickerOptions))
+        actionsCard.addRow(
+            bindGroupRow(
+                title: "Move between displays",
+                imageProvider: {
+                    BespokeGlyphs.swishActionIcon(
+                        for: .moveScreenRight, size: CGSize(width: 28, height: 20),
+                        context: .settingsRow, isDisabled: $0)
+                },
+                keyPath: \.screenMove
+            ))
+        actionsCard.addRow(
+            bindGroupRow(
+                title: "Move between spaces",
+                imageProvider: {
+                    BespokeGlyphs.swishActionIcon(
+                        for: .moveSpaceRight, size: CGSize(width: 28, height: 20),
+                        context: .settingsRow, isDisabled: $0)
+                },
+                keyPath: \.spaceMove
+            ))
+
+        let moveCursorRow = SettingsToggleRow(title: "Move cursor with window")
+        moveCursorRow.isOn = swish.moveCursorWithScreen
+        moveCursorRow.onToggle = { [weak self] on in
+            guard let self else { return }
+            var next = self.store.swishConfig
+            next.moveCursorWithScreen = on
+            self.store.setSwishConfig(next)
+        }
+        actionsCard.addRow(moveCursorRow)
+        actionsCard.isHidden = !swish.enabled
+        addCard(actionsCard, to: page)
+        swishCollapsibleViews.append(WeakViewBox(actionsCard))
+
+        // 5. Focus Follows Mouse
+        addSectionHeader("Focus", to: page)
+        let hoverCard = SettingsCard()
+        let hoverToggle = SettingsToggleRow(title: "Activate window on hover")
+        hoverToggle.isOn = store.hoverActivationEnabled
+        hoverToggle.onToggle = { [weak self] on in
+            guard let self else { return }
+            self.store.setHoverActivationEnabled(on)
+            if on && !AccessibilityMonitor.shared.isTrusted { Permissions.ensureAccessibility() }
+        }
+        hoverCard.addRow(hoverToggle)
+
+        let delayRow = SettingsNumericSliderRow(
+            title: "Delay",
+            sliderMin: 0,
+            sliderMax: 1000,
+            ticks: HoverDelay.allCases.count,
+            sliderStep: 50,
+            inputSpec: .init(unit: "ms", allowDecimals: false, minValue: 0, maxValue: 5000)
+        )
+        delayRow.setValue(Double(store.hoverActivationDelayMs))
+        delayRow.onValueChange = { [weak self] ms in
+            guard let self else { return }
+            self.store.setHoverActivationDelayMs(Int(ms.rounded()))
+        }
+        hoverCard.addRow(delayRow)
+        addCard(hoverCard, to: page)
+    }
+
+    // MARK: - Pane: Display
+
+    private func buildDisplayPane(in page: NSStackView) {
+        addSectionHeader("External displays", to: page, isFirst: true)
+        let card = SettingsCard()
+        let toggle = SettingsToggleRow(title: "Control external brightness")
+        toggle.isOn = store.externalBrightnessEnabled
+        toggle.onToggle = { [weak self] on in
+            guard let self else { return }
+            self.store.setExternalBrightnessEnabled(on)
+            if on && !AccessibilityMonitor.shared.isTrusted { Permissions.ensureAccessibility() }
+        }
+        card.addRow(toggle)
+        addCard(card, to: page)
+    }
+
+    // MARK: - Pane: Menu Bar
+
+    private func buildMenuBarPane(in page: NSStackView) {
+        let cfg = store.statsConfig
+
+        addSectionHeader("Appearance", to: page, isFirst: true)
+        let barCard = SettingsCard()
+        let picker = SettingsCardPicker(options: [
+            .init(title: "Battery", glyphImage: BespokeGlyphs.batteryTemplate(size: 24)),
+            .init(title: "Icon", glyphImage: BespokeGlyphs.appIconTemplate(size: 24)),
+            .init(title: "Hidden", glyphImage: BespokeGlyphs.hiddenTemplate(size: 22)),
+        ])
+        let modes = MenuBarIconMode.allCases
+        picker.select(index: modes.firstIndex(of: cfg.menuBarMode) ?? 0)
+        picker.onSelect = { [weak self] idx in
+            guard let self, idx < modes.count else { return }
+            var next = self.store.statsConfig
+            next.menuBarMode = modes[idx]
+            self.store.setStatsConfig(next)
+        }
+        barCard.addRow(picker)
+
+        let pauseRow = SettingsToggleRow(title: "Charge-limit pause icon")
+        pauseRow.isOn = cfg.showPausedIndicatorInBar
+        pauseRow.onToggle = { [weak self] on in
+            guard let self else { return }
+            var next = self.store.statsConfig
+            next.showPausedIndicatorInBar = on
+            self.store.setStatsConfig(next)
+        }
+        barCard.addRow(pauseRow)
+
+        let timeRow = SettingsToggleRow(title: "Charging time")
+        timeRow.isOn = cfg.showChargingTimeInBar
+        timeRow.onToggle = { [weak self] on in
+            guard let self else { return }
+            var next = self.store.statsConfig
+            next.showChargingTimeInBar = on
+            self.store.setStatsConfig(next)
+        }
+        barCard.addRow(timeRow)
+        addCard(barCard, to: page)
+    }
+
+    // MARK: - Pane: Stats (Dedicated iStat Section)
+
+    private func buildStatsPane(in page: NSStackView) {
+        addSectionHeader("Popover modules", to: page, isFirst: true)
+        let modCard = SettingsCard()
+
+        func addMod(_ title: String, symbol: String, keyPath: WritableKeyPath<StatsConfig, Bool>) {
+            let row = SettingsToggleRow(title: title, symbolName: symbol)
+            row.isOn = store.statsConfig[keyPath: keyPath]
+            row.onToggle = { [weak self] on in
+                guard let self else { return }
+                var next = self.store.statsConfig
+                next[keyPath: keyPath] = on
+                self.store.setStatsConfig(next)
+            }
+            modCard.addRow(row)
+        }
+
+        addMod("Battery & Bluetooth", symbol: "bolt.batteryblock", keyPath: \.showBattery)
+        addMod("CPU & Cores", symbol: "cpu", keyPath: \.showCPU)
+        addMod("Sensors & Temps", symbol: "thermometer.medium", keyPath: \.showSensors)
+        addMod("GPU", symbol: "square.stack.3d.up", keyPath: \.showGPU)
+        addMod("Memory", symbol: "memorychip", keyPath: \.showMemory)
+        addMod("Storage", symbol: "internaldrive", keyPath: \.showDisk)
+        addMod("Network & Ping", symbol: "network", keyPath: \.showNetwork)
+        addCard(modCard, to: page)
+    }
+
+    // MARK: - Actions & Refresh
+
+    private func refreshAccessControls() {
+        let trusted = AccessibilityMonitor.shared.checkNow()
+        accessImage?.isHidden = !trusted
+        accessText?.isHidden = !trusted
+        accessButton?.isHidden = trusted
+    }
+
+    private func refreshUpdateControls() {
+        guard let status = updateStatusLabel, let actions = updateActionStack else { return }
+        for sub in actions.arrangedSubviews {
+            actions.removeArrangedSubview(sub)
+            sub.removeFromSuperview()
+        }
+
+        switch UpdateService.shared.state {
+        case .idle:
+            status.isHidden = true
+            let checkBtn = SubtlePillButton(title: "Check Now", role: .neutral)
+            checkBtn.onClick = {
+                Task { await UpdateService.shared.checkForUpdates(userInitiated: true) }
+            }
+            actions.addArrangedSubview(checkBtn)
+
+        case .checking:
+            status.stringValue = "Checking…"
+            status.textColor = .secondaryLabelColor
+            status.isHidden = false
+
+        case .upToDate(let ver):
+            status.stringValue = "Up to date (\(ver))"
+            status.textColor = .systemGreen
+            status.isHidden = false
+            let checkBtn = SubtlePillButton(title: "Check Again", role: .neutral)
+            checkBtn.onClick = {
+                Task { await UpdateService.shared.checkForUpdates(userInitiated: true) }
+            }
+            actions.addArrangedSubview(checkBtn)
+
+        case .updateAvailable(let release):
+            status.stringValue = "\(release.version) available"
+            status.textColor = .controlAccentColor
+            status.isHidden = false
+            let dlBtn = SubtlePillButton(
+                title: "Download", symbolName: "arrow.down.circle", role: .prominent)
+            dlBtn.onClick = { UpdateService.shared.openDownload(for: release) }
+            actions.addArrangedSubview(dlBtn)
+
+        case .failed(let msg):
+            status.stringValue = msg
+            status.textColor = .systemOrange
+            status.isHidden = false
+            let retryBtn = SubtlePillButton(title: "Retry", role: .neutral)
+            retryBtn.onClick = {
+                Task { await UpdateService.shared.checkForUpdates(userInitiated: true) }
+            }
+            actions.addArrangedSubview(retryBtn)
+        }
+    }
+
+    private func openChangelog() {
+        guard let hostWindow = window else { return }
+        cancelRecordings()
+        let sheet = ChangelogSheetController { [weak self] in
+            self?.activeChangelogSheet = nil
+        }
+        activeChangelogSheet = sheet
+        sheet.present(over: hostWindow)
     }
 
     private func cancelRecordings() {
+        ModifierKeyPill.cancelActiveRecording()
         for key in FunctionRowKey.allCases {
             pairs[key]?.cancelRecording()
-            refreshRow(for: key)
+            pairs[key]?.display(store.assignment(for: key))
         }
     }
-
-    /// Compacted to one centered line: a green checkmark + "Granted", or just
-    /// the grant button on its own.
-    private func refreshAccessRow() {
-        let trusted = Permissions.isAccessibilityTrusted()
-        // The row changes height with the grant state (button vs indicator);
-        // refit once on flip so neither dead padding nor clipping lingers.
-        if lastAccessTrusted != trusted {
-            lastAccessTrusted = trusted
-            fitHeightToContent()
-            SpaceSwitcher.apply()
-        }
-        if trusted {
-            accessImage.image = NSImage(
-                systemSymbolName: "checkmark.circle.fill", accessibilityDescription: "Granted")
-            accessImage.contentTintColor = .systemGreen
-            accessImage.isHidden = false
-            accessText.stringValue = "Granted"
-            accessText.textColor = .systemGreen
-            accessText.isHidden = false
-            accessButton.isHidden = true
-        } else {
-            accessImage.isHidden = true
-            accessText.isHidden = true
-            accessButton.isHidden = false
-        }
-    }
-
-    // MARK: - Actions
 
     private func commit(_ assignment: FunctionRowAssignment, for key: FunctionRowKey) {
         if assignment != .none {
             for other in FunctionRowKey.allCases where other != key {
                 if store.assignment(for: other) == assignment {
                     store.setAssignment(.none, for: other)
-                    refreshRow(for: other)
+                    pairs[other]?.display(.none)
                 }
             }
         }
         store.setAssignment(assignment, for: key)
-        if case .shortcut = assignment { Permissions.ensureAccessibility() }
-        refreshRow(for: key)
-        refreshAccessRow()
+        if assignment != .none && !AccessibilityMonitor.shared.isTrusted {
+            Permissions.ensureAccessibility()
+        }
+        pairs[key]?.display(assignment)
+        refreshAccessControls()
     }
 
-    @objc private func launchToggled(_ sender: NSButton) {
-        LaunchAtLogin.set(sender.state == .on)
-        launchCheckbox.state = LaunchAtLogin.isEnabled ? .on : .off
+    @objc private func resetSwishConfig() {
+        guard let hostWindow = window else { return }
+        cancelRecordings()
+        let confirm = ConfirmationSheetController(
+            title: "Reset Windows gestures?",
+            message: "All titlebar gestures, modifiers, snapping actions, sensitivity, and timeout settings will go back to their defaults.",
+            confirmTitle: "Reset",
+            isDestructive: true
+        ) { [weak self] confirmed in
+            guard let self else { return }
+            self.activeConfirmSheet = nil
+            guard confirmed else { return }
+            self.store.setSwishConfig(SwishConfig())
+            self.rebuildCurrentPane(preserveScroll: true)
+        }
+        activeConfirmSheet = confirm
+        confirm.present(over: hostWindow)
     }
 
-    private func refreshGlideControls() {
-        glideSlider.integerValue = store.glideSpeed.sliderPosition
-        glideValue.stringValue = store.glideSpeed.title
-        glideSlider.setAccessibilityValueDescription(store.glideSpeed.title)
+    private func openGuide(for section: SettingsSection) {
+        guard let hostWindow = window else { return }
+        cancelRecordings()
+        let guide = FeatureGuideSheetController(section: section) { [weak self] in
+            self?.activeGuideSheet = nil
+        }
+        activeGuideSheet = guide
+        guide.present(over: hostWindow)
     }
 
-    @objc private func glideChanged(_ sender: NSSlider) {
-        let speed = GlideSpeed.from(sliderPosition: sender.integerValue)
-        sender.integerValue = speed.sliderPosition
-        store.setGlideSpeed(speed)
-        refreshGlideControls()
-    }
-
-    @objc private func openAccessibility(_ sender: NSButton) {
+    @objc private func openAccessibility() {
         Permissions.openAccessibilitySettings()
     }
+}
 
-    @objc private func quit(_ sender: NSButton) {
-        NSApp.terminate(nil)
-    }
+// MARK: - Helpers
+
+private final class FlippedClipContentView: NSView {
+    override var isFlipped: Bool { true }
 }

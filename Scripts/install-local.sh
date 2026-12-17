@@ -5,7 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.." || exit 1
 export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
 
-IDENTITY="${CODE_SIGN_IDENTITY:-FuncKeys Self-Signed}"
+IDENTITY="${CODE_SIGN_IDENTITY:--}"
 DERIVED="build/DerivedData"
 APP_NAME="Bespoke.app"
 DEST="/Applications/${APP_NAME}"
@@ -25,9 +25,13 @@ if [ ! -d "$SRC" ]; then
 fi
 
 echo "▸ Installing to ${DEST}"
+killall Bespoke 2>/dev/null || true
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+    pgrep -x Bespoke >/dev/null 2>&1 || break
+    sleep 0.1
+done
 killall -9 Bespoke 2>/dev/null || true
-killall -9 FuncKeys 2>/dev/null || true
-rm -rf "$DEST" /Applications/FuncKeys.app
+rm -rf "$DEST"
 cp -R "$SRC" "$DEST"
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister \
     -f -R -trusted "$DEST"

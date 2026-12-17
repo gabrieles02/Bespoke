@@ -18,9 +18,16 @@ swiftc -swift-version 6 \
     Bespoke/Sources/HoverDelay.swift \
     Bespoke/Sources/GlideSpeed.swift \
     Bespoke/Sources/BrightnessLogic.swift \
-    Bespoke/Sources/FnControlLogic.swift \
+    Bespoke/Sources/SystemPrimitives.swift \
+    Bespoke/Sources/MultitouchStream.swift \
+    Bespoke/Sources/SwishLogic.swift \
+    Bespoke/Sources/EdgeSliderLogic.swift \
+    Bespoke/Sources/StatsConfig.swift \
+    Bespoke/Sources/SystemTelemetry.swift \
+    Bespoke/Sources/UpdateService.swift \
     Tests/edge-cases-test.swift \
-    -framework AppKit -framework Carbon \
+    -F /System/Library/PrivateFrameworks \
+    -framework AppKit -framework Carbon -framework CoreWLAN -framework IOKit -framework MultitouchSupport \
     -o "$BIN"
 
 HOME="$FAKE_HOME" "$BIN"

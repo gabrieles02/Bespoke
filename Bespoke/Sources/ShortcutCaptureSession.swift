@@ -41,8 +41,16 @@ final class ShortcutCaptureSession {
     }
 
     private(set) var isRecording = false
-    /// Hover-to-activate must not steal focus while a chord is being captured.
-    private(set) static var isRecordingAnywhere = false
+
+    /// Thread-safe global recording indicator read by taps on `EventTapHost`, `MultitouchStream`, and `HoverWorker`.
+    private nonisolated static let recordingLock = UnfairLock()
+    private nonisolated(unsafe) static var activeRecordingCount = 0
+
+    nonisolated static var isRecordingAnywhereAtomic: Bool {
+        recordingLock.withLock { activeRecordingCount > 0 }
+    }
+
+    static var isRecordingAnywhere: Bool { isRecordingAnywhereAtomic }
 
     /// Clicks inside this view don't dismiss the recording (that's the field itself,
     /// which toggles); a click anywhere else cancels. Set by the recorder field.
@@ -53,65 +61,127 @@ final class ShortcutCaptureSession {
     private var runLoopSource: CFRunLoopSource?
     /// Swallow the matching key-up so a stolen chord cannot fire after we save.
     private var swallowKeyCode: Int?
-    /// True while we are inside the tap callback — the port must not be invalidated here.
     private var inCallback = false
+    private var didIncrementRecordingCount = false
+    private var didSuspendHidutil = false
     private var teardownWorkItem: DispatchWorkItem?
+
+    isolated deinit {
+        for m in monitors { NSEvent.removeMonitor(m) }
+        monitors.removeAll()
+        teardownWorkItem?.cancel()
+        if let runLoopSource {
+            CFRunLoopRemoveSource(CFRunLoopGetMain(), runLoopSource, .commonModes)
+        }
+        if let tapPort {
+            CGEvent.tapEnable(tap: tapPort, enable: false)
+            CFMachPortInvalidate(tapPort)
+        }
+        if didIncrementRecordingCount {
+            Self.recordingLock.withLock {
+                Self.activeRecordingCount = max(0, Self.activeRecordingCount - 1)
+            }
+        }
+        if didSuspendHidutil {
+            HidutilKeyMapping.resume()
+        }
+    }
 
     func start() {
         stopSilently()
         isRecording = true
-        Self.isRecordingAnywhere = true
+        setGlobalRecordingActive(true)
         heldModifiers = NSEvent.modifierFlags.intersection([.command, .option, .control, .shift])
-        HidutilKeyMapping.suspend()
+        suspendHidutilIfNeeded()
 
         let tapInstalled = installTap()
         if !tapInstalled {
             installLocalKeyMonitors()
-            HidutilKeyMapping.resume()
+            resumeHidutilIfNeeded()
         }
         installDismissMonitor()
     }
 
-    /// Commits a capture (nil clears). Tears down, then reports.
+    /// Commits a capture (nil clears). Tears down, then reports asynchronously if inside tap.
     func commit(_ value: KeyShortcut?) {
         guard isRecording else { return }
         isRecording = false
-        tearDown()
+        let waitingForKeyUp = inCallback && swallowKeyCode != nil && tapPort != nil
+        tearDown(keepSwallowUntilKeyUp: waitingForKeyUp)
         heldModifiers = []
-        onCapture?(value)
+        let callback = onCapture
+        if inCallback {
+            DispatchQueue.main.async { callback?(value) }
+        } else {
+            callback?(value)
+        }
     }
 
     /// Cancels without reporting a value.
     func cancel() {
         guard isRecording else { return }
         isRecording = false
-        tearDown()
+        let waitingForKeyUp = inCallback && swallowKeyCode != nil && tapPort != nil
+        tearDown(keepSwallowUntilKeyUp: waitingForKeyUp)
         heldModifiers = []
-        onCancel?()
+        let callback = onCancel
+        if inCallback {
+            DispatchQueue.main.async { callback?() }
+        } else {
+            callback?()
+        }
     }
 
     /// Tears down without firing any callback (window closing, field reset).
     func stopSilently() {
         isRecording = false
-        tearDown()
+        tearDown(keepSwallowUntilKeyUp: false)
         heldModifiers = []
     }
 
-    private func tearDown() {
-        Self.isRecordingAnywhere = false
+    private func tearDown(keepSwallowUntilKeyUp: Bool) {
+        setGlobalRecordingActive(false)
         for monitor in monitors { NSEvent.removeMonitor(monitor) }
         monitors = []
-        swallowKeyCode = nil
+
         if tapPort == nil {
-            HidutilKeyMapping.resume()
+            swallowKeyCode = nil
+            resumeHidutilIfNeeded()
             return
         }
-        if inCallback {
-            scheduleTapTeardown()
+
+        if keepSwallowUntilKeyUp {
+            // Keep the tap alive briefly so the matching key-up of the captured chord is swallowed;
+            // fall back to tearing down after 500 ms if key-up never arrives.
+            scheduleTapTeardown(afterMilliseconds: 500)
+        } else if inCallback {
+            swallowKeyCode = nil
+            scheduleTapTeardown(afterMilliseconds: 0)
         } else {
+            swallowKeyCode = nil
             tearDownTap()
-            HidutilKeyMapping.resume()
+            resumeHidutilIfNeeded()
         }
+    }
+
+    private func setGlobalRecordingActive(_ active: Bool) {
+        guard active != didIncrementRecordingCount else { return }
+        didIncrementRecordingCount = active
+        Self.recordingLock.lock()
+        Self.activeRecordingCount = max(0, Self.activeRecordingCount + (active ? 1 : -1))
+        Self.recordingLock.unlock()
+    }
+
+    private func suspendHidutilIfNeeded() {
+        guard !didSuspendHidutil else { return }
+        didSuspendHidutil = true
+        HidutilKeyMapping.suspend()
+    }
+
+    private func resumeHidutilIfNeeded() {
+        guard didSuspendHidutil else { return }
+        didSuspendHidutil = false
+        HidutilKeyMapping.resume()
     }
 
     fileprivate func reenableTap() {
@@ -124,17 +194,19 @@ final class ShortcutCaptureSession {
         inCallback = true
         defer { inCallback = false }
 
-        if type == .flagsChanged {
-            heldModifiers = Self.modifierFlags(from: flags)
-            return false
-        }
-
         if type == .keyUp {
             if keyCode == swallowKeyCode {
                 swallowKeyCode = nil
-                scheduleTapTeardown()
+                scheduleTapTeardown(afterMilliseconds: 0)
                 return true
             }
+            return false
+        }
+
+        guard isRecording else { return false }
+
+        if type == .flagsChanged {
+            heldModifiers = Self.modifierFlags(from: flags)
             return false
         }
 
@@ -146,12 +218,13 @@ final class ShortcutCaptureSession {
     }
 
     private func installTap() -> Bool {
-        Permissions.ensureAccessibility()
+        if !AccessibilityMonitor.shared.isTrusted {
+            Permissions.ensureAccessibility()
+        }
         let mask: CGEventMask =
             (1 << CGEventType.keyDown.rawValue)
             | (1 << CGEventType.keyUp.rawValue)
             | (1 << CGEventType.flagsChanged.rawValue)
-        // Session, not HID: `hidutil` UserKeyMapping deadlocks against a live HID tap.
         guard
             let port = CGEvent.tapCreate(
                 tap: .cgSessionEventTap,
@@ -169,18 +242,28 @@ final class ShortcutCaptureSession {
         runLoopSource = source
         CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
         CGEvent.tapEnable(tap: port, enable: true)
-        return CGEvent.tapIsEnabled(tap: port)
+        guard CGEvent.tapIsEnabled(tap: port) else {
+            tearDownTap()
+            return false
+        }
+        return true
     }
 
     /// Never invalidate the port from inside its callback — that wedges the event tap.
-    private func scheduleTapTeardown() {
+    private func scheduleTapTeardown(afterMilliseconds delayMs: Int) {
         teardownWorkItem?.cancel()
-        let work = DispatchWorkItem { [weak self] in
-            self?.tearDownTap()
-            HidutilKeyMapping.resume()
+        // Keep `self` alive across the brief key-up swallow window so the live CGEventTap
+        // userInfo pointer can never dangle if the Settings window closes mid-chord.
+        let work = DispatchWorkItem { [self] in
+            self.tearDownTap()
+            self.resumeHidutilIfNeeded()
         }
         teardownWorkItem = work
-        DispatchQueue.main.async(execute: work)
+        if delayMs <= 0 {
+            DispatchQueue.main.async(execute: work)
+        } else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(delayMs), execute: work)
+        }
     }
 
     private func tearDownTap() {
@@ -199,8 +282,7 @@ final class ShortcutCaptureSession {
     }
 
     /// Fallback when the tap can't install (no Accessibility yet): captures while the
-    /// settings window is frontmost. System-wide chords still fire in this mode, so
-    /// recording prompts for the grant first.
+    /// settings window is frontmost.
     private func installLocalKeyMonitors() {
         if let monitor = NSEvent.addLocalMonitorForEvents(
             matching: .keyDown,
@@ -217,7 +299,7 @@ final class ShortcutCaptureSession {
             handler: { [weak self] event in
                 MainActor.assumeIsolated {
                     self?.heldModifiers = event.modifierFlags.intersection([
-                        .command, .option, .control, .shift
+                        .command, .option, .control, .shift,
                     ])
                 }
                 return event
@@ -227,8 +309,7 @@ final class ShortcutCaptureSession {
         }
     }
 
-    /// A click anywhere outside the recording field cancels the listen — inside the
-    /// window or out. Clicks on the field itself are left alone so it can toggle.
+    /// A click anywhere outside the recording field cancels the listen.
     private func installDismissMonitor() {
         if let monitor = NSEvent.addLocalMonitorForEvents(
             matching: [.leftMouseDown, .rightMouseDown],
@@ -248,7 +329,7 @@ final class ShortcutCaptureSession {
     }
 
     private func clickIsInside(_ view: NSView, event: NSEvent) -> Bool {
-        guard view.window != nil else { return false }
+        guard let viewWin = view.window, event.window === viewWin else { return false }
         let point = view.convert(event.locationInWindow, from: nil)
         return view.bounds.contains(point)
     }

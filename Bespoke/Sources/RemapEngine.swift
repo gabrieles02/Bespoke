@@ -1,38 +1,104 @@
+import CoreGraphics
 import Foundation
 
-/// Owns the function-row remaps: hidutil special→alias mapping plus the Carbon
-/// release handler that types a chord or runs a Shortcuts.app shortcut.
+private let remapEventMask: CGEventMask =
+    (1 << CGEventType.keyDown.rawValue)
+    | (1 << CGEventType.keyUp.rawValue)
+
+/// Lock-protected lookup table shared between `@MainActor` (`RemapEngine`) and `UnifiedEventTap`.
+private final class RemapTapState: @unchecked Sendable {
+    private let lock = UnfairLock()
+    private var byAliasKeyCode: [Int: FunctionRowAssignment] = [:]
+
+    func set(assignments: [Int: FunctionRowAssignment]) {
+        lock.withLock { byAliasKeyCode = assignments }
+    }
+
+    func handle(type: CGEventType, event: CGEvent) -> EventTapAction {
+        if event.getIntegerValueField(.eventSourceUserData) == RemapEngine.syntheticEventTag {
+            return .pass
+        }
+        if ShortcutCaptureSession.isRecordingAnywhereAtomic {
+            return .pass
+        }
+        let keyCode = Int(event.getIntegerValueField(.keyboardEventKeycode))
+        let assignment = lock.withLock { byAliasKeyCode[keyCode] }
+        guard let assignment else { return .pass }
+
+        if type == .keyDown, event.getIntegerValueField(.keyboardEventAutorepeat) == 0 {
+            switch assignment {
+            case .none:
+                break
+            case .shortcut(let shortcut):
+                let tag = RemapEngine.syntheticEventTag
+                DispatchQueue.global(qos: .userInteractive).async {
+                    shortcut.postSynthesized(tag: tag)
+                }
+            case .appShortcut(let name):
+                AppShortcuts.run(name)
+            }
+        }
+        return .swallow
+    }
+}
+
+/// Owns the function-row remaps: direct IOKit special→alias mapping plus a `.functionRow`
+/// slot on `UnifiedEventTap` that fires immediately on key-down.
 @MainActor
 final class RemapEngine {
-    /// Tag stamped on synthesized events so they can be told apart from real keystrokes.
-    static let syntheticEventTag: Int64 = 0x4253_504B  // "BSPK"
+    /// Tag stamped on synthesized events so our taps never re-intercept them.
+    nonisolated static let syntheticEventTag: Int64 = 0x4253_504B  // "BSPK"
 
-    private let center = HotKeyCenter()
+    private let state = RemapTapState()
 
-    func applyAll(_ store: SettingsStore) {
+    func applyAll(_ store: SettingsStore, forceReapplyHID: Bool = false) {
+        sync(store: store, forceReapplyHID: forceReapplyHID)
+    }
+
+    func apply(_ key: FunctionRowKey, store: SettingsStore) {
+        sync(store: store, forceReapplyHID: false)
+    }
+
+    func refresh(_ store: SettingsStore) {
+        sync(store: store, forceReapplyHID: true)
+    }
+
+    private func sync(store: SettingsStore, forceReapplyHID: Bool) {
+        var activeByAlias: [Int: FunctionRowAssignment] = [:]
         for key in FunctionRowKey.allCases {
-            apply(key, assignment: store.assignment(for: key))
+            let assignment = store.assignment(for: key)
+            if assignment != .none {
+                activeByAlias[key.aliasKeyCode] = assignment
+            }
         }
-    }
 
-    func apply(_ key: FunctionRowKey, assignment: FunctionRowAssignment) {
-        center.unregister(id: key.registrationID)
-        switch assignment {
-        case .none:
-            HidutilKeyMapping.remove(key.mappingID)
-        case .shortcut(let shortcut):
-            remap(key) { shortcut.postSynthesized(tag: Self.syntheticEventTag) }
-        case .appShortcut(let name):
-            remap(key) { AppShortcuts.run(name) }
+        let wantTap = !activeByAlias.isEmpty && AccessibilityMonitor.shared.isTrusted
+        var tapLive = false
+        if wantTap {
+            state.set(assignments: activeByAlias)
+            let state = self.state
+            tapLive = UnifiedEventTap.shared.setSlot(
+                .functionRow,
+                mask: remapEventMask,
+                handler: { type, event in state.handle(type: type, event: event) }
+            )
+        } else {
+            state.set(assignments: [:])
+            UnifiedEventTap.shared.removeSlot(.functionRow)
         }
-    }
 
-    /// Function-row keys fire on **release**: one action per physical press no matter how long it
-    /// is held (Carbon would otherwise re-fire on every autorepeat).
-    private func remap(_ key: FunctionRowKey, onRelease: @escaping () -> Void) {
-        let shortcut = KeyShortcut(carbonKeyCode: key.aliasKeyCode, carbonModifiers: 0)
-        center.register(id: key.registrationID, shortcut: shortcut, onKeyUp: onRelease)
-        HidutilKeyMapping.set(
-            key.mappingID, src: FunctionRowHID.usage(for: key), dst: key.aliasHidutilUsage)
+        var batch: [String: HidutilKeyMapping.Pair?] = [:]
+        for key in FunctionRowKey.allCases {
+            let assignment = store.assignment(for: key)
+            if tapLive && assignment != .none {
+                batch[key.mappingID] = HidutilKeyMapping.Pair(
+                    src: FunctionRowHID.usage(for: key),
+                    dst: key.aliasHidutilUsage
+                )
+            } else {
+                batch[key.mappingID] = nil
+            }
+        }
+        HidutilKeyMapping.updateBatch(batch, forceApply: forceReapplyHID)
     }
 }

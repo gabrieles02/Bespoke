@@ -1,173 +1,206 @@
 import AppKit
 import CoreGraphics
 
-/// Session tap, not HID: a live HID tap deadlocks `hidutil` UserKeyMapping.
 private let nxSystemDefined = CGEventType(
     rawValue: UInt32(NSEvent.EventType.systemDefined.rawValue))!
-private let brightnessEventMask: CGEventMask = 1 << UInt64(nxSystemDefined.rawValue)
-
-private func brightnessTapCallback(
-    _: CGEventTapProxy, type: CGEventType, event: CGEvent,
-    _: UnsafeMutableRawPointer?
-) -> Unmanaged<CGEvent>? {
-    if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-        MainActor.assumeIsolated { BrightnessController.reenableTap() }
-        return Unmanaged.passUnretained(event)
-    }
-    guard let nsEvent = NSEvent(cgEvent: event) else {
-        return Unmanaged.passUnretained(event)
-    }
-    let subtype = nsEvent.subtype.rawValue
-    let data1 = nsEvent.data1
-    let modifiers = nsEvent.modifierFlags
-    let swallow = MainActor.assumeIsolated {
-        BrightnessController.decide(subtype: subtype, data1: data1, modifiers: modifiers)
-    }
-    return swallow ? nil : Unmanaged.passUnretained(event)
-}
+/// Subscribe to BOTH `NX_SYSDEFINED` (native MacBook brightness media keys) AND `keyDown`/`keyUp`
+/// (`kVK_F14`/`kVK_F15` + legacy `145`/`144`, emitted by external keyboards and by HUD apps like
+/// Alcove that remap consumer brightness usages to F14/F15 via `hidutil`).
+private let brightnessEventMask: CGEventMask =
+    (1 << UInt64(nxSystemDefined.rawValue))
+    | (1 << CGEventType.keyDown.rawValue)
+    | (1 << CGEventType.keyUp.rawValue)
 
 /// Brightness keys on the display under the cursor. Built-in stays with macOS;
-/// external DDC writes run off the tap thread and never show a HUD.
+/// external DDC writes run asynchronously on `ddcQueue`.
 enum BrightnessController {
     @MainActor private static var store: SettingsStore?
-    @MainActor private static var grantTimer: Timer?
-    @MainActor private static var tapPort: CFMachPort?
-    @MainActor private static var runLoopSource: CFRunLoopSource?
     @MainActor private static var reconfigInstalled = false
-    @MainActor private static var backstopInstalled = false
 
-    private static let ddcQueue = DispatchQueue(label: "com.bespoke.app.ddc")
-    private static let cacheLock = NSLock()
+    private static let ddcQueue = DispatchQueue(
+        label: "com.bespoke.app.ddc", qos: .userInitiated)
+    private static let stateLock = UnfairLock()
+    private nonisolated(unsafe) static var enabledFlag = false
     private nonisolated(unsafe) static var knownDDC: Set<CGDirectDisplayID> = []
-    private nonisolated(unsafe) static var transports: [CGDirectDisplayID: DDCClient.Transport] = [:]
-    private nonisolated(unsafe) static var levels: [CGDirectDisplayID: (current: Int, max: Int)] = [:]
-    private nonisolated(unsafe) static var busy = false
+    private nonisolated(unsafe) static var failedProbes: [CGDirectDisplayID: CFAbsoluteTime] = [:]
+    private nonisolated(unsafe) static var swallowedKeys: Set<BrightnessMediaKey> = []
     private nonisolated(unsafe) static var pending: [Pending] = []
+    private nonisolated(unsafe) static var isDraining = false
+
+    // Accessed strictly on `ddcQueue`.
+    private nonisolated(unsafe) static var transports: [CGDirectDisplayID: DDCClient.Transport] = [:]
+    private nonisolated(unsafe) static var levels: [CGDirectDisplayID: CachedLevel] = [:]
+    private nonisolated(unsafe) static var reconfigWorkItems: [CGDirectDisplayID: DispatchWorkItem] = [:]
+    private nonisolated(unsafe) static var wakeRetryItems: [DispatchWorkItem] = []
+
+    private static let levelTTL: CFAbsoluteTime = 30.0
+    private static let failedProbeCooldown: CFAbsoluteTime = 5.0
+    private static let appleVendorID: UInt32 = 0x0610
+
+    private struct CachedLevel {
+        var current: Int
+        var max: Int
+        var timestamp: CFAbsoluteTime
+    }
 
     private struct Pending {
         var displayID: CGDirectDisplayID
         var isUp: Bool
         var fine: Bool
         var count: Int
+        var performHaptics: Bool
     }
 
     @MainActor
     static func start(store: SettingsStore) {
         self.store = store
-        store.onExternalBrightnessChange = { apply() }
+        store.onExternalBrightnessChange = { refresh() }
         installReconfigurationObserver()
-        ddcQueue.sync { probeOnlineDisplays() }
         apply()
+        if store.externalBrightnessEnabled && hasEligibleExternalDisplay() {
+            ddcQueue.async {
+                if !probeOnlineDisplays() {
+                    scheduleWakeProbeRetries()
+                }
+            }
+        }
     }
 
     @MainActor
     static func refresh() {
-        ddcQueue.sync {
+        let enabled = store?.externalBrightnessEnabled == true
+        let hasExt = hasEligibleExternalDisplay()
+        ddcQueue.async {
             resetCaches()
-            probeOnlineDisplays()
+            if enabled && hasExt {
+                if !probeOnlineDisplays() {
+                    scheduleWakeProbeRetries()
+                }
+            }
         }
-        // Timed-out and sleep-stale ports stay in tapPort; apply() would skip
-        // install. Drop it so the next installTap is live.
-        removeTap()
         apply()
     }
 
     @MainActor
     static func apply() {
-        guard store?.externalBrightnessEnabled == true else {
-            grantTimer?.invalidate()
-            grantTimer = nil
-            removeTap()
+        let enabled = store?.externalBrightnessEnabled == true
+        stateLock.withLock {
+            enabledFlag = enabled
+            if !enabled { swallowedKeys.removeAll() }
+        }
+
+        // Remove the event tap slot completely when no non-Apple external display is online
+        // (zero per-keystroke IPC when using the MacBook on battery!).
+        guard enabled, AccessibilityMonitor.shared.isTrusted, hasEligibleExternalDisplay() else {
+            UnifiedEventTap.shared.removeSlot(.brightness)
             return
         }
-        if Permissions.isAccessibilityTrusted() {
-            grantTimer?.invalidate()
-            grantTimer = nil
-            installTap()
-        } else if grantTimer == nil {
-            grantTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in
-                Task { @MainActor in apply() }
+
+        UnifiedEventTap.shared.setSlot(
+            .brightness,
+            mask: brightnessEventMask,
+            handler: { type, event in handleTapEvent(type: type, event: event) },
+            onDisabled: { stateLock.withLock { swallowedKeys.removeAll() } }
+        )
+    }
+
+    private nonisolated static func hasEligibleExternalDisplay() -> Bool {
+        var count: UInt32 = 0
+        var ids = [CGDirectDisplayID](repeating: 0, count: 16)
+        guard CGGetActiveDisplayList(16, &ids, &count) == .success else { return false }
+        for id in ids.prefix(Int(count)) {
+            if CGDisplayIsBuiltin(id) == 0 && CGDisplayVendorNumber(id) != appleVendorID {
+                return true
             }
         }
+        return false
     }
 
-    @MainActor
-    fileprivate static func reenableTap() {
-        if let tapPort { CGEvent.tapEnable(tap: tapPort, enable: true) }
-    }
+    private nonisolated static func handleTapEvent(type: CGEventType, event: CGEvent) -> EventTapAction {
+        if event.getIntegerValueField(.eventSourceUserData) == RemapEngine.syntheticEventTag {
+            return .pass
+        }
+        if ShortcutCaptureSession.isRecordingAnywhereAtomic { return .pass }
 
-    @MainActor
-    fileprivate static func decide(
-        subtype: Int16, data1: Int, modifiers: NSEvent.ModifierFlags
-    ) -> Bool {
-        let enabled = store?.externalBrightnessEnabled == true
-        if !enabled { return false }
-        if ShortcutCaptureSession.isRecordingAnywhere { return false }
-        let parsed = BrightnessKey.parseAuxControl(subtype: subtype, data1: data1)
+        let enabled = stateLock.withLock { enabledFlag }
+        guard enabled else { return .pass }
+
+        let parsed: (key: BrightnessMediaKey, isDown: Bool)?
+        let modifiers: NSEvent.ModifierFlags
+
+        if type == .keyDown || type == .keyUp {
+            let keyCode = event.getIntegerValueField(.keyboardEventKeycode)
+            guard let key = BrightnessKey.parseKeyCode(keyCode) else { return .pass }
+            let flags = event.flags
+            // Don't hijack Cmd/Ctrl+F14/F15 user shortcuts.
+            if flags.contains(.maskCommand) || flags.contains(.maskControl) {
+                return .pass
+            }
+            var mods: NSEvent.ModifierFlags = []
+            if flags.contains(.maskAlternate) { mods.insert(.option) }
+            if flags.contains(.maskShift) { mods.insert(.shift) }
+            parsed = (key, type == .keyDown)
+            modifiers = mods
+        } else {
+            guard let nsEvent = NSEvent(cgEvent: event) else { return .pass }
+            parsed = BrightnessKey.parseAuxControl(
+                subtype: nsEvent.subtype.rawValue, data1: nsEvent.data1)
+            modifiers = nsEvent.modifierFlags
+        }
+
+        if let parsed, !parsed.isDown {
+            let wasSwallowed = stateLock.withLock { swallowedKeys.remove(parsed.key) != nil }
+            return wasSwallowed ? .swallow : .pass
+        }
+
         switch BrightnessKey.action(
             key: parsed?.key, keyIsDown: parsed?.isDown ?? false, modifiers: modifiers)
         {
         case .passthrough:
-            return false
+            return .pass
         case .step(let key, let fine):
-            guard let displayID = displayUnderCursor() else { return false }
-            guard ExternalBrightnessTarget.intercepts(
-                isBuiltin: CGDisplayIsBuiltin(displayID) != 0,
-                hasDDC: isKnownWithDDC(displayID),
-                enabled: enabled)
-            else { return false }
-            enqueue(displayID: displayID, isUp: key == .up, fine: fine)
-            return true
+            guard let displayID = DisplayHelpers.displayUnderCursor() else { return .pass }
+            let isBuiltin = CGDisplayIsBuiltin(displayID) != 0
+            let canAttempt = isKnownWithDDC(displayID) || canProbeOnDemand(displayID, isBuiltin: isBuiltin)
+            guard
+                ExternalBrightnessTarget.intercepts(
+                    isBuiltin: isBuiltin,
+                    hasDDC: canAttempt,
+                    enabled: enabled)
+            else { return .pass }
+
+            stateLock.withLock { _ = swallowedKeys.insert(key) }
+            enqueue(displayID: displayID, isUp: key == .up, fine: fine, performHaptics: true)
+            return .swallow
         }
     }
 
-    @MainActor
-    private static func installTap() {
-        if let tapPort {
-            if CFMachPortIsValid(tapPort) {
-                if !CGEvent.tapIsEnabled(tap: tapPort) {
-                    CGEvent.tapEnable(tap: tapPort, enable: true)
-                }
-                if CGEvent.tapIsEnabled(tap: tapPort) { return }
-            }
-            removeTap()
-        }
-        guard
-            let port = CGEvent.tapCreate(
-                tap: .cgSessionEventTap,
-                place: .headInsertEventTap,
-                options: .defaultTap,
-                eventsOfInterest: brightnessEventMask,
-                callback: brightnessTapCallback,
-                userInfo: nil)
-        else { return }
-        guard let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, port, 0) else {
-            CFMachPortInvalidate(port)
-            return
-        }
-        tapPort = port
-        runLoopSource = source
-        CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
-        CGEvent.tapEnable(tap: port, enable: true)
-        if !backstopInstalled {
-            backstopInstalled = true
-            Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { _ in
-                Task { @MainActor in apply() }
-            }
-        }
-    }
+    /// Programmatic brightness step (used by Trackpad Edge Sliders): routes to DDC
+    /// when the cursor is on a DDC-capable external monitor (returning `true`), else posts
+    /// the native macOS media key so macOS and Alcove handle the HUD natively (returning `false`).
+    @discardableResult
+    nonisolated static func stepCursorDisplay(
+        isUp: Bool, fine: Bool = false, performHaptics: Bool = true
+    ) -> Bool {
+        let extEnabled = stateLock.withLock { enabledFlag }
+        let displayID = DisplayHelpers.displayUnderCursor()
 
-    @MainActor
-    private static func removeTap() {
-        if let source = runLoopSource {
-            CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
-            runLoopSource = nil
+        if let displayID {
+            let isBuiltin = CGDisplayIsBuiltin(displayID) != 0
+            let canAttempt = isKnownWithDDC(displayID) || canProbeOnDemand(displayID, isBuiltin: isBuiltin)
+            if ExternalBrightnessTarget.intercepts(
+                isBuiltin: isBuiltin,
+                hasDDC: canAttempt,
+                enabled: extEnabled)
+            {
+                enqueue(displayID: displayID, isUp: isUp, fine: fine, performHaptics: performHaptics)
+                return true
+            }
         }
-        if let tapPort {
-            CGEvent.tapEnable(tap: tapPort, enable: false)
-            CFMachPortInvalidate(tapPort)
-            self.tapPort = nil
-        }
+
+        MediaKeyPoster.post(
+            keyCode: isUp ? BrightnessKey.brightnessUpCode : BrightnessKey.brightnessDownCode)
+        return false
     }
 
     @MainActor
@@ -177,109 +210,236 @@ enum BrightnessController {
         CGDisplayRegisterReconfigurationCallback(brightnessDisplayReconfigured, nil)
     }
 
-    private static func displayUnderCursor() -> CGDirectDisplayID? {
-        guard let location = CGEvent(source: nil)?.location else { return nil }
-        var displayID = CGDirectDisplayID()
-        var matched: UInt32 = 0
-        guard CGGetDisplaysWithPoint(location, 1, &displayID, &matched) == .success,
-            matched > 0
-        else { return nil }
-        return displayID
+    private nonisolated static func isKnownWithDDC(_ displayID: CGDirectDisplayID) -> Bool {
+        stateLock.withLock { knownDDC.contains(displayID) }
     }
 
-    private static func isKnownWithDDC(_ displayID: CGDirectDisplayID) -> Bool {
-        cacheLock.lock()
-        defer { cacheLock.unlock() }
-        return knownDDC.contains(displayID)
-    }
-
-    private static func probeOnlineDisplays() {
-        var count: UInt32 = 0
-        var ids = [CGDirectDisplayID](repeating: 0, count: 16)
-        guard CGGetActiveDisplayList(16, &ids, &count) == .success else { return }
-        for id in ids.prefix(Int(count)) {
-            _ = resolvedTransport(id)
+    /// True for a non-Apple external monitor that hasn't failed a DDC probe within the last 5 s,
+    /// so even after overnight sleep/wake race conditions the very first keypress self-heals.
+    private nonisolated static func canProbeOnDemand(
+        _ displayID: CGDirectDisplayID, isBuiltin: Bool
+    ) -> Bool {
+        if isBuiltin { return false }
+        if CGDisplayVendorNumber(displayID) == appleVendorID { return false }
+        let now = CFAbsoluteTimeGetCurrent()
+        return stateLock.withLock {
+            guard let failedAt = failedProbes[displayID] else { return true }
+            return (now - failedAt) >= failedProbeCooldown
         }
     }
 
-    private static func enqueue(displayID: CGDirectDisplayID, isUp: Bool, fine: Bool) {
-        ddcQueue.async {
+    /// Probes all online non-Apple external displays. Returns `true` when every eligible
+    /// external display has a resolved transport (or none are connected).
+    @discardableResult
+    private nonisolated static func probeOnlineDisplays() -> Bool {
+        var count: UInt32 = 0
+        var ids = [CGDirectDisplayID](repeating: 0, count: 16)
+        guard CGGetActiveDisplayList(16, &ids, &count) == .success else { return true }
+        var allResolved = true
+        for id in ids.prefix(Int(count)) {
+            if CGDisplayIsBuiltin(id) != 0 || CGDisplayVendorNumber(id) == appleVendorID {
+                continue
+            }
+            if let transport = resolvedTransport(id) {
+                if levels[id] == nil, let read = DDCClient.readLuminance(transport) {
+                    levels[id] = CachedLevel(
+                        current: read.current, max: read.max, timestamp: CFAbsoluteTimeGetCurrent())
+                }
+            } else {
+                allResolved = false
+            }
+        }
+        return allResolved
+    }
+
+    /// External USB-C / DisplayPort / HDMI monitors often take 1–4 seconds after wake
+    /// before their `DCPAVServiceProxy` finishes initializing and replies on I2C.
+    private nonisolated static func scheduleWakeProbeRetries() {
+        for item in wakeRetryItems { item.cancel() }
+        wakeRetryItems.removeAll()
+
+        let delaysMs = [600, 1800, 4000]
+        for delay in delaysMs {
+            let work = DispatchWorkItem {
+                guard stateLock.withLock({ enabledFlag }) else { return }
+                if probeOnlineDisplays() {
+                    for item in wakeRetryItems { item.cancel() }
+                    wakeRetryItems.removeAll()
+                }
+            }
+            wakeRetryItems.append(work)
+            ddcQueue.asyncAfter(deadline: .now() + .milliseconds(delay), execute: work)
+        }
+    }
+
+    private nonisolated static func enqueue(
+        displayID: CGDirectDisplayID, isUp: Bool, fine: Bool, performHaptics: Bool
+    ) {
+        let shouldLaunch: Bool = stateLock.withLock {
             if var last = pending.last, last.displayID == displayID, last.isUp == isUp,
                 last.fine == fine
             {
                 last.count += 1
+                last.performHaptics = last.performHaptics || performHaptics
                 pending[pending.count - 1] = last
             } else {
-                pending.append(Pending(displayID: displayID, isUp: isUp, fine: fine, count: 1))
+                pending.append(
+                    Pending(
+                        displayID: displayID, isUp: isUp, fine: fine, count: 1,
+                        performHaptics: performHaptics))
             }
-            pump()
+            if isDraining { return false }
+            isDraining = true
+            return true
+        }
+        if shouldLaunch {
+            ddcQueue.async { drainPending() }
         }
     }
 
-    private static func pump() {
-        guard !busy, !pending.isEmpty else { return }
-        let step = pending.removeFirst()
-        busy = true
-        apply(step)
-        busy = false
-        pump()
+    private nonisolated static func drainPending() {
+        while true {
+            let next: Pending? = stateLock.withLock {
+                if pending.isEmpty {
+                    isDraining = false
+                    return nil
+                }
+                return pending.removeFirst()
+            }
+            guard let step = next else { return }
+            apply(step)
+        }
     }
 
-    private static func apply(_ step: Pending) {
-        guard let transport = resolvedTransport(step.displayID) else { return }
-        let cached = levels[step.displayID]
-        let read = cached == nil ? DDCClient.readLuminance(transport) : nil
+    private nonisolated static func apply(_ step: Pending) {
+        guard var transport = resolvedTransport(step.displayID) else { return }
+        let now = CFAbsoluteTimeGetCurrent()
+        let cached = levels[step.displayID].flatMap { entry in
+            (now - entry.timestamp) < levelTTL ? entry : nil
+        }
+
+        var read = cached == nil ? DDCClient.readLuminance(transport) : nil
+        // If cached transport went stale (e.g. monitor standby/wake without CG reconfig), refresh once.
+        if cached == nil && read == nil {
+            if let fresh = refreshTransport(step.displayID) {
+                transport = fresh
+                read = DDCClient.readLuminance(transport)
+            }
+        }
+
         var current = cached?.current ?? read?.current ?? 50
         let maximum = cached?.max ?? read?.max ?? 100
         for _ in 0..<step.count {
             current = BrightnessStep.next(
                 current: current, maximum: maximum, isUp: step.isUp, fine: step.fine)
         }
-        if DDCClient.writeLuminance(transport, value: current) {
-            levels[step.displayID] = (current, maximum)
+        if step.performHaptics {
+            DispatchQueue.main.async {
+                NSHapticFeedbackManager.defaultPerformer.perform(.levelChange, performanceTime: .now)
+            }
+        }
+
+        var wrote = DDCClient.writeLuminance(transport, value: current)
+        if !wrote, let fresh = refreshTransport(step.displayID) {
+            wrote = DDCClient.writeLuminance(fresh, value: current)
+        }
+        if wrote {
+            levels[step.displayID] = CachedLevel(
+                current: current, max: maximum, timestamp: CFAbsoluteTimeGetCurrent())
+        } else {
+            levels.removeValue(forKey: step.displayID)
         }
     }
 
-    private static func resolvedTransport(_ displayID: CGDirectDisplayID) -> DDCClient.Transport? {
+    private nonisolated static func refreshTransport(
+        _ displayID: CGDirectDisplayID
+    ) -> DDCClient.Transport? {
+        transports.removeValue(forKey: displayID)
+        levels.removeValue(forKey: displayID)
+        return resolvedTransport(displayID)
+    }
+
+    private nonisolated static func resolvedTransport(
+        _ displayID: CGDirectDisplayID
+    ) -> DDCClient.Transport? {
         if let existing = transports[displayID] { return existing }
         if let transport = DDCClient.transport(for: displayID) {
             transports[displayID] = transport
-            cacheLock.lock()
-            knownDDC.insert(displayID)
-            cacheLock.unlock()
+            stateLock.withLock {
+                _ = knownDDC.insert(displayID)
+                failedProbes.removeValue(forKey: displayID)
+            }
             return transport
         }
-        cacheLock.lock()
-        knownDDC.remove(displayID)
-        cacheLock.unlock()
+        let now = CFAbsoluteTimeGetCurrent()
+        stateLock.withLock {
+            _ = knownDDC.remove(displayID)
+            failedProbes[displayID] = now
+        }
         return nil
     }
 
-    fileprivate nonisolated static func invalidate(_ displayID: CGDirectDisplayID) {
+    fileprivate nonisolated static func handleReconfiguration(
+        _ displayID: CGDirectDisplayID, flags: CGDisplayChangeSummaryFlags
+    ) {
+        if flags.contains(.beginConfigurationFlag) { return }
+        // Re-evaluate whether the brightness event-tap slot should be active whenever displays change.
+        DispatchQueue.main.async { apply() }
+        guard stateLock.withLock({ enabledFlag }) else { return }
+
+        let removed = flags.contains(.removeFlag)
+        let ineligible = removed
+            || CGDisplayIsBuiltin(displayID) != 0
+            || CGDisplayVendorNumber(displayID) == appleVendorID
+
         ddcQueue.async {
+            reconfigWorkItems[displayID]?.cancel()
+            reconfigWorkItems.removeValue(forKey: displayID)
             transports.removeValue(forKey: displayID)
             levels.removeValue(forKey: displayID)
-            cacheLock.lock()
-            knownDDC.remove(displayID)
-            cacheLock.unlock()
-            _ = resolvedTransport(displayID)
+            stateLock.withLock {
+                _ = knownDDC.remove(displayID)
+                failedProbes.removeValue(forKey: displayID)
+            }
+            if ineligible { return }
+
+            let work = DispatchWorkItem {
+                reconfigWorkItems.removeValue(forKey: displayID)
+                guard stateLock.withLock({ enabledFlag }) else { return }
+                if let transport = resolvedTransport(displayID),
+                    let read = DDCClient.readLuminance(transport)
+                {
+                    levels[displayID] = CachedLevel(
+                        current: read.current, max: read.max, timestamp: CFAbsoluteTimeGetCurrent())
+                } else {
+                    scheduleWakeProbeRetries()
+                }
+            }
+            reconfigWorkItems[displayID] = work
+            ddcQueue.asyncAfter(deadline: .now() + .milliseconds(500), execute: work)
         }
     }
 
-    private static func resetCaches() {
+    private nonisolated static func resetCaches() {
+        for item in reconfigWorkItems.values { item.cancel() }
+        reconfigWorkItems.removeAll()
+        for item in wakeRetryItems { item.cancel() }
+        wakeRetryItems.removeAll()
         transports.removeAll()
         levels.removeAll()
-        pending.removeAll()
-        cacheLock.lock()
-        knownDDC.removeAll()
-        cacheLock.unlock()
+        stateLock.withLock {
+            pending.removeAll()
+            knownDDC.removeAll()
+            failedProbes.removeAll()
+            swallowedKeys.removeAll()
+        }
     }
 }
 
 private func brightnessDisplayReconfigured(
     _ display: CGDirectDisplayID,
-    _: CGDisplayChangeSummaryFlags,
+    _ flags: CGDisplayChangeSummaryFlags,
     _: UnsafeMutableRawPointer?
 ) {
-    BrightnessController.invalidate(display)
+    BrightnessController.handleReconfiguration(display, flags: flags)
 }
