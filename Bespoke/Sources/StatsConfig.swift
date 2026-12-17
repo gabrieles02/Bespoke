@@ -35,6 +35,9 @@ struct StatsConfig: Equatable, Codable, Sendable {
     var showMemory: Bool = true
     var showDisk: Bool = true
     var showNetwork: Bool = true
+    /// Gates all internet requests inside Stats (live ping to 1.1.1.1, public IP lookup, and Cloudflare speed test).
+    /// Disabled by default so Bespoke makes zero internet calls unless enabled (or auto-update checks are on).
+    var enableOnlineNetworkTools: Bool = false
     var showChargingTimeInBar: Bool = true
     var showPausedIndicatorInBar: Bool = true
 
@@ -50,6 +53,7 @@ struct StatsConfig: Equatable, Codable, Sendable {
         showMemory = try c.decodeIfPresent(Bool.self, forKey: .showMemory) ?? true
         showDisk = try c.decodeIfPresent(Bool.self, forKey: .showDisk) ?? true
         showNetwork = try c.decodeIfPresent(Bool.self, forKey: .showNetwork) ?? true
+        enableOnlineNetworkTools = try c.decodeIfPresent(Bool.self, forKey: .enableOnlineNetworkTools) ?? false
         showChargingTimeInBar = try c.decodeIfPresent(Bool.self, forKey: .showChargingTimeInBar) ?? true
         showPausedIndicatorInBar = try c.decodeIfPresent(Bool.self, forKey: .showPausedIndicatorInBar) ?? true
     }

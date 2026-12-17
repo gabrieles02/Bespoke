@@ -202,7 +202,8 @@ struct EdgeCases {
             "externalBrightnessEnabled",
             "glideSpeed", "swishConfig", "edgeSliderConfig", "statsConfig",
             "autoCheckUpdates", "showChangelogAfterUpdate",
-            "lastSeenAppVersion", "unseenFeatureSections",
+            "lastSeenAppVersion", "unseenFeatureSections", "unseenFeatureRows",
+            "previewWindowsHapticDotShownV1",
         ] {
             own.removeObject(forKey: key)
         }
@@ -899,10 +900,12 @@ struct EdgeCases {
         sc.showDisk = false
         sc.showGPU = false
         sc.showSensors = false
+        sc.enableOnlineNetworkTools = true
         store.setStatsConfig(sc)
         let reloaded = SettingsStore().statsConfig
         expect(
-            reloaded.menuBarMode == .appIcon && !reloaded.showDisk && !reloaded.showGPU && !reloaded.showSensors,
+            reloaded.menuBarMode == .appIcon && !reloaded.showDisk && !reloaded.showGPU
+                && !reloaded.showSensors && reloaded.enableOnlineNetworkTools,
             "L5 StatsConfig persists all modules across relaunch")
 
         let gb: UInt64 = 1_073_741_824
@@ -925,8 +928,9 @@ struct EdgeCases {
         let legacyJSON = #"{"menuBarMode":"battery","showCPU":true,"showDisk":false}"#.data(using: .utf8)!
         let decoded = try? JSONDecoder().decode(StatsConfig.self, from: legacyJSON)
         expect(
-            decoded?.showSensors == true && decoded?.showGPU == true && decoded?.showDisk == false,
-            "L8 legacy StatsConfig decodes cleanly with new Sensors/GPU defaults enabled")
+            decoded?.showSensors == true && decoded?.showGPU == true && decoded?.showDisk == false
+                && decoded?.enableOnlineNetworkTools == false && StatsConfig().enableOnlineNetworkTools == false,
+            "L8 legacy StatsConfig decodes cleanly with Sensors/GPU enabled and online network tools off by default")
 
         let qExc = TelemetryMath.wifiQuality(rssi: -48, noise: -92)
         let qGood = TelemetryMath.wifiQuality(rssi: -65, noise: -90)
@@ -984,9 +988,19 @@ struct EdgeCases {
         _ = reloaded.handleAppVersionTransition(currentVersion: "1.0")
         let shouldShow = reloaded.handleAppVersionTransition(currentVersion: "1.1")
         expect(shouldShow == true, "M9 upgrading from 1.0 to 1.1 triggers changelog popup")
-        expect(reloaded.unseenFeatureSectionRawValues.contains(3), "M10 Windows section gets new-feature dot")
-        reloaded.markFeatureSectionSeen(rawValue: 3)
-        expect(!reloaded.unseenFeatureSectionRawValues.contains(3), "M11 visiting section clears its dot")
+        expect(reloaded.unseenFeatureSectionRawValues.contains(6), "M10 Stats section gets new-feature dot")
+        expect(
+            reloaded.isFeatureRowNew("stats.onlineNetworkTools", inSectionRawValue: 6),
+            "M10b Online speed test, ping & IP row gets in-page new-feature dot")
+        reloaded.markFeatureSectionSeen(rawValue: 6)
+        expect(!reloaded.unseenFeatureSectionRawValues.contains(6), "M11 visiting section clears sidebar dot")
+        expect(
+            reloaded.isFeatureRowNew("stats.onlineNetworkTools", inSectionRawValue: 6),
+            "M11b in-page row dot stays visible while still on the page")
+        reloaded.markFeatureRowsSeen(inSectionRawValue: 6)
+        expect(
+            !reloaded.isFeatureRowNew("stats.onlineNetworkTools", inSectionRawValue: 6),
+            "M11c leaving the page clears in-page row dot")
         reloaded.setShowChangelogAfterUpdate(false)
         let optOut = reloaded.handleAppVersionTransition(currentVersion: "1.2")
         expect(optOut == false, "M12 opting out suppresses post-update changelog popup")

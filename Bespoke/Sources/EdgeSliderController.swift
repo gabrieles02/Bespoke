@@ -152,7 +152,9 @@ enum EdgeSliderController {
             }
 
         if let freeze = freezeDelta {
-            CGAssociateMouseAndMouseCursorPosition(freeze ? 0 : 1)
+            actionQueue.async {
+                CGAssociateMouseAndMouseCursorPosition(freeze ? 0 : 1)
+            }
         }
 
         guard !output.steps.isEmpty else { return }

@@ -72,7 +72,7 @@ private typealias CGSConnectionID = UInt32
 private func SLSMainConnectionID() -> CGSConnectionID
 
 @_silgen_name("SLSCopyManagedDisplaySpaces")
-private func SLSCopyManagedDisplaySpaces(_ cid: CGSConnectionID) -> Unmanaged<CFArray>
+private func SLSCopyManagedDisplaySpaces(_ cid: CGSConnectionID) -> Unmanaged<CFArray>?
 
 @_silgen_name("SLSGetActiveSpace")
 private func SLSGetActiveSpace(_ cid: CGSConnectionID) -> UInt64
@@ -80,7 +80,7 @@ private func SLSGetActiveSpace(_ cid: CGSConnectionID) -> UInt64
 @_silgen_name("SLSCopySpacesForWindows")
 private func SLSCopySpacesForWindows(
     _ cid: CGSConnectionID, _ mask: Int32, _ windows: CFArray
-) -> Unmanaged<CFArray>
+) -> Unmanaged<CFArray>?
 
 private let cid = SLSMainConnectionID()
 
@@ -92,7 +92,7 @@ private struct SpaceInfo {
 
 private func spaceInfo() -> SpaceInfo? {
     guard
-        let displays = SLSCopyManagedDisplaySpaces(cid).takeRetainedValue() as? [[String: Any]]
+        let displays = SLSCopyManagedDisplaySpaces(cid)?.takeRetainedValue() as? [[String: Any]]
     else { return nil }
 
     func info(_ display: [String: Any], current: UInt64) -> SpaceInfo? {
@@ -441,10 +441,12 @@ private func switchSpaceAsync(right: Bool) {
 
 // MARK: - Yank guard (macOS 26 only; 27 handles empty desktops natively)
 
+private let yankGuardQueue = DispatchQueue(label: "com.bespoke.app.yankguard", qos: .utility)
+
 private func spaceHasWindows(_ spaceID: UInt64) -> Bool {
     let selfPID = ProcessInfo.processInfo.processIdentifier
     let list =
-        CGWindowListCopyWindowInfo([.excludeDesktopElements], kCGNullWindowID)
+        CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
         as? [[String: Any]] ?? []
     let ids = list.compactMap { w -> UInt32? in
         guard (w[kCGWindowLayer as String] as? Int) == 0 else { return nil }
@@ -454,7 +456,7 @@ private func spaceHasWindows(_ spaceID: UInt64) -> Bool {
     }
     guard !ids.isEmpty else { return false }
     let spaces =
-        SLSCopySpacesForWindows(cid, 0x7, ids as CFArray).takeRetainedValue() as? [NSNumber] ?? []
+        SLSCopySpacesForWindows(cid, 0x7, ids as CFArray)?.takeRetainedValue() as? [NSNumber] ?? []
     return spaces.contains { $0.uint64Value == spaceID }
 }
 
@@ -472,7 +474,7 @@ private func installYankGuard() {
                 $0.isVisible && $0.canBecomeKey
             }
             guard !hasVisibleWindow else { return }
-            rampQueue.async {
+            yankGuardQueue.async {
                 if !spaceHasWindows(SLSGetActiveSpace(cid)) {
                     DispatchQueue.main.async { NSApp.activate() }
                 }
@@ -493,13 +495,27 @@ private func isRightSwipe(_ direction: Double) -> Bool { direction > 0 }
 
 private func isExposeActive() -> Bool {
     guard
-        let windows = CGWindowListCopyWindowInfo(
-            [.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]
+        let cfList = CGWindowListCopyWindowInfo(
+            [.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
     else { return false }
+    let cfDockName: CFString = "Dock" as CFString
+    let count = CFArrayGetCount(cfList)
+    let ownerKey = Unmanaged.passUnretained(kCGWindowOwnerName).toOpaque()
+    let layerKey = Unmanaged.passUnretained(kCGWindowLayer).toOpaque()
     var layer18 = 0, layer20 = 0
-    for w in windows {
-        guard (w[kCGWindowOwnerName as String] as? String) == "Dock" else { continue }
-        guard let layer = w[kCGWindowLayer as String] as? Int else { continue }
+    for i in 0..<count {
+        guard let ptr = CFArrayGetValueAtIndex(cfList, i) else { continue }
+        let dict = unsafeBitCast(ptr, to: CFDictionary.self)
+        guard let ownerPtr = CFDictionaryGetValue(dict, ownerKey) else { continue }
+        let ownerObj = Unmanaged<CFTypeRef>.fromOpaque(ownerPtr).takeUnretainedValue()
+        guard CFGetTypeID(ownerObj) == CFStringGetTypeID(),
+            CFEqual(ownerObj, cfDockName)
+        else { continue }
+        guard let layerPtr = CFDictionaryGetValue(dict, layerKey) else { continue }
+        let layerObj = Unmanaged<CFTypeRef>.fromOpaque(layerPtr).takeUnretainedValue()
+        guard CFGetTypeID(layerObj) == CFNumberGetTypeID() else { continue }
+        var layer = 0
+        guard CFNumberGetValue(unsafeBitCast(layerObj, to: CFNumber.self), .intType, &layer) else { continue }
         if layer == 18 { layer18 += 1 } else if layer == 20 { layer20 += 1 }
     }
     if layer18 > 0 && layer20 > 0 { return true }
@@ -538,17 +554,6 @@ private func handleSwipeEvent(_ ev: CGEvent) -> EventTapAction {
 
     if SpaceSwitcher.speed.isNative { return .pass }
 
-    let currentlyTracking: Bool = swipeStateLock.withLock {
-        if swipeTracking
-            && (CFAbsoluteTimeGetCurrent() - swipeTrackingStarted) > swipeMaxTrackingDuration
-        {
-            swipeTracking = false
-            swipeFired = false
-            swipeTrackingStarted = 0
-        }
-        return swipeTracking
-    }
-
     if et == kCGSEventDockControl
         && ev.getIntegerValueField(fieldGestureHIDType) == kIOHIDEventTypeDockSwipe
         && ev.getIntegerValueField(fieldSwipeMotion) == kCGGestureMotionHorizontal
@@ -557,29 +562,41 @@ private func handleSwipeEvent(_ ev: CGEvent) -> EventTapAction {
         switch phase {
         case GesturePhase.began.rawValue:
             if isExposeActive() { return .pass }
+            let now = CFAbsoluteTimeGetCurrent()
             swipeStateLock.withLock {
                 swipeTracking = true
                 swipeFired = false
-                swipeTrackingStarted = CFAbsoluteTimeGetCurrent()
+                swipeTrackingStarted = now
             }
             return .swallow
 
         case GesturePhase.changed.rawValue:
-            let (shouldCheck, isTracking): (Bool, Bool) = swipeStateLock.withLock {
-                (swipeTracking && !swipeFired, swipeTracking)
-            }
-            if shouldCheck {
-                let p = ev.getDoubleValueField(fieldSwipeProgress)
-                if abs(p) >= swipeProgressThreshold {
-                    swipeStateLock.withLock { swipeFired = true }
-                    switchSpaceAsync(right: isRightSwipe(p))
+            let p = ev.getDoubleValueField(fieldSwipeProgress)
+            let now = CFAbsoluteTimeGetCurrent()
+            let (isTracking, fireDir): (Bool, Bool?) = swipeStateLock.withLock {
+                if swipeTracking && (now - swipeTrackingStarted) > swipeMaxTrackingDuration {
+                    swipeTracking = false
+                    swipeFired = false
+                    swipeTrackingStarted = 0
+                    return (false, nil)
                 }
+                guard swipeTracking else { return (false, nil) }
+                if !swipeFired && abs(p) >= swipeProgressThreshold {
+                    swipeFired = true
+                    return (true, isRightSwipe(p))
+                }
+                return (true, nil)
+            }
+            if let right = fireDir {
+                switchSpaceAsync(right: right)
             }
             return isTracking ? .swallow : .pass
 
         case GesturePhase.ended.rawValue:
+            let now = CFAbsoluteTimeGetCurrent()
             let (wasTracking, wasFired): (Bool, Bool) = swipeStateLock.withLock {
-                let state = (swipeTracking, swipeFired)
+                let expired = swipeTracking && (now - swipeTrackingStarted) > swipeMaxTrackingDuration
+                let state = expired ? (false, false) : (swipeTracking, swipeFired)
                 swipeTracking = false
                 swipeFired = false
                 swipeTrackingStarted = 0
@@ -608,10 +625,24 @@ private func handleSwipeEvent(_ ev: CGEvent) -> EventTapAction {
             return wasTracking ? .swallow : .pass
 
         default:
-            return currentlyTracking ? .swallow : .pass
+            let tracking: Bool = swipeStateLock.withLock { swipeTracking }
+            return tracking ? .swallow : .pass
         }
     }
 
-    if et == kCGSEventGesture && currentlyTracking { return .swallow }
+    if et == kCGSEventGesture {
+        let tracking: Bool = swipeStateLock.withLock {
+            if swipeTracking
+                && (CFAbsoluteTimeGetCurrent() - swipeTrackingStarted) > swipeMaxTrackingDuration
+            {
+                swipeTracking = false
+                swipeFired = false
+                swipeTrackingStarted = 0
+                return false
+            }
+            return swipeTracking
+        }
+        return tracking ? .swallow : .pass
+    }
     return .pass
 }

@@ -99,6 +99,7 @@ enum SwishController {
 private final class SwishWorker: @unchecked Sendable {
     private enum FastPhase: UInt8 {
         case idle
+        case resolving
         case ignored
         case tracking
     }
@@ -125,6 +126,7 @@ private final class SwishWorker: @unchecked Sendable {
     private var active = false
     private var cachedScreens: [CGRect] = []
     private var cancelWorkItem: DispatchWorkItem?
+    private var lastSyncedFastPhase: FastPhase = .idle
     private var phase: Phase = .idle {
         didSet {
             let fast: FastPhase
@@ -133,7 +135,10 @@ private final class SwishWorker: @unchecked Sendable {
             case .ignored: fast = .ignored
             case .tracking: fast = .tracking
             }
-            flagLock.withLock { _fastPhase = fast }
+            if fast != lastSyncedFastPhase {
+                lastSyncedFastPhase = fast
+                flagLock.withLock { _fastPhase = fast }
+            }
         }
     }
     private let doubleTapDetector = SwishDoubleTapDetector()
@@ -233,24 +238,37 @@ private final class SwishWorker: @unchecked Sendable {
     }
 
     func handleFrame(_ frame: TouchFrame) {
-        let fast = flagLock.withLock { _fastPhase }
-        switch fast {
-        case .idle:
-            var activeCount = 0
-            for c in frame.contacts where c.state.isActive {
-                activeCount += 1
-                if activeCount > 2 { return }
+        let shouldDispatch: Bool = flagLock.withLock {
+            switch _fastPhase {
+            case .idle:
+                var activeCount = 0
+                for c in frame.contacts where c.state.isActive {
+                    activeCount += 1
+                    if activeCount > 2 { return false }
+                }
+                guard activeCount == 2 else { return false }
+                // Mark `.resolving` immediately so 120 Hz touchdown frames don't pile up
+                // redundant `queue.async` hit-tests while `resolveTitlebarWindow` runs.
+                _fastPhase = .resolving
+                return true
+            case .resolving:
+                // Only dispatch if fingers lifted so we never miss a quick tap release.
+                for c in frame.contacts where c.state.isActive {
+                    return false
+                }
+                return true
+            case .ignored:
+                // Zero-allocation fast-path during normal 2-finger scroll/pinch outside titlebars:
+                // stays completely on the multitouch thread (0 queue.async wakeups) until all fingers lift.
+                for c in frame.contacts where c.state.isActive {
+                    return false
+                }
+                return true
+            case .tracking:
+                return true
             }
-            guard activeCount == 2 else { return }
-        case .ignored:
-            // Zero-allocation fast-path during normal 2-finger scroll/pinch outside titlebars:
-            // stays completely on the multitouch thread (0 queue.async wakeups) until all fingers lift.
-            for c in frame.contacts where c.state.isActive {
-                return
-            }
-        case .tracking:
-            break
         }
+        guard shouldDispatch else { return }
         queue.async { [self] in
             processFrameLocked(frame)
         }
@@ -345,7 +363,12 @@ private final class SwishWorker: @unchecked Sendable {
 
         switch phase {
         case .idle:
-            guard contacts.count == 2 else { return }
+            guard contacts.count == 2 else {
+                // Reset `.resolving` fast-phase if fingers lifted before hit-test ran.
+                lastSyncedFastPhase = .idle
+                flagLock.withLock { _fastPhase = .idle }
+                return
+            }
             guard let cursor = CGEvent(source: nil)?.location,
                 let resolved = resolveTitlebarWindow(at: cursor)
             else {

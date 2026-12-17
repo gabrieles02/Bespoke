@@ -33,8 +33,8 @@ final class FeatureGuideSheetController {
 
     private weak var hostWindow: NSWindow?
     private var sheetWindow: KeyableSheetWindow?
-    private var keyMonitor: Any?
-    private var clickOutsideMonitor: Any?
+    private nonisolated(unsafe) var keyMonitor: Any?
+    private nonisolated(unsafe) var clickOutsideMonitor: Any?
     private var didDismiss = false
 
     private let stepBadge = NSTextField(labelWithString: "")
@@ -50,6 +50,11 @@ final class FeatureGuideSheetController {
         self.section = section
         self.slides = Self.slides(for: section)
         self.onDismiss = onDismiss
+    }
+
+    deinit {
+        if let monitor = keyMonitor { NSEvent.removeMonitor(monitor) }
+        if let monitor = clickOutsideMonitor { NSEvent.removeMonitor(monitor) }
     }
 
     func present(over window: NSWindow) {
@@ -526,6 +531,17 @@ private final class WireframeStageView: NSView {
     private var accent: NSColor = .controlAccentColor
     private var phase: Double = 0
     private var timer: Timer?
+    private var isAnimatingRequested = false
+    private var occlusionObserver: NSObjectProtocol?
+    private var sleepObserver: NSObjectProtocol?
+    private var wakeObserver: NSObjectProtocol?
+
+    // Per-stage caches so 30fps wireframe playback does zero offscreen NSImage/grid churn.
+    private var cachedGridImage: NSImage?
+    private var cachedGridSize: NSSize = .zero
+    private var cachedGridIsDark: Bool = true
+    private var cachedSymbols: [String: NSImage] = [:]
+    private var cachedSwishIcons: [SwishAction: NSImage] = [:]
 
     override var isFlipped: Bool { true }
 
@@ -535,10 +551,38 @@ private final class WireframeStageView: NSView {
         layer?.cornerRadius = 12
         layer?.borderWidth = 1
         layer?.masksToBounds = true
+        refreshBorderColor()
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        if let obs = occlusionObserver {
+            NotificationCenter.default.removeObserver(obs)
+            occlusionObserver = nil
+        }
+        if newWindow == nil {
+            stopAnimating()
+            return
+        }
+        occlusionObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.didChangeOcclusionStateNotification,
+            object: newWindow,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.reconcileTimer() }
+        }
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil {
+            refreshBorderColor()
+            reconcileTimer()
+        }
+    }
 
     func setScene(_ scene: FeatureGuideSheetController.WireframeScene, accent: NSColor) {
         self.scene = scene
@@ -548,28 +592,83 @@ private final class WireframeStageView: NSView {
     }
 
     func startAnimating() {
-        stopAnimating()
+        isAnimatingRequested = true
         if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            pauseTimer()
             phase = 0.42
             needsDisplay = true
             return
         }
-        timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                self.phase += 1.0 / 60.0
-                self.needsDisplay = true
-            }
-        }
+        installWorkspaceObservers()
+        reconcileTimer()
     }
 
     func stopAnimating() {
+        isAnimatingRequested = false
+        pauseTimer()
+        removeWorkspaceObservers()
+    }
+
+    private func installWorkspaceObservers() {
+        guard sleepObserver == nil else { return }
+        let center = NSWorkspace.shared.notificationCenter
+        sleepObserver = center.addObserver(
+            forName: NSWorkspace.screensDidSleepNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.pauseTimer() }
+        }
+        wakeObserver = center.addObserver(
+            forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.reconcileTimer() }
+        }
+    }
+
+    private func removeWorkspaceObservers() {
+        let center = NSWorkspace.shared.notificationCenter
+        if let obs = sleepObserver { center.removeObserver(obs); sleepObserver = nil }
+        if let obs = wakeObserver { center.removeObserver(obs); wakeObserver = nil }
+    }
+
+    private func reconcileTimer() {
+        guard isAnimatingRequested, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
+            pauseTimer()
+            return
+        }
+        if let win = window, !win.occlusionState.contains(.visible) {
+            pauseTimer()
+            return
+        }
+        guard timer == nil else { return }
+        let dt: TimeInterval = 1.0 / 30.0
+        let t = Timer.scheduledTimer(withTimeInterval: dt, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.phase += dt
+                self.needsDisplay = true
+            }
+        }
+        t.tolerance = 0.004
+        timer = t
+    }
+
+    private func pauseTimer() {
         timer?.invalidate()
         timer = nil
     }
 
+    private func refreshBorderColor() {
+        let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        layer?.borderColor =
+            (isDark ? NSColor.white.withAlphaComponent(0.12) : NSColor.black.withAlphaComponent(0.10))
+            .cgColor
+    }
+
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
+        cachedGridImage = nil
+        cachedSymbols.removeAll()
+        refreshBorderColor()
         needsDisplay = true
     }
 
@@ -577,27 +676,37 @@ private final class WireframeStageView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        layer?.borderColor =
-            (isDark ? NSColor.white.withAlphaComponent(0.12) : NSColor.black.withAlphaComponent(0.10))
-            .cgColor
 
-        // Recessed stage backdrop
-        (isDark ? NSColor.black.withAlphaComponent(0.32) : NSColor.black.withAlphaComponent(0.055)).setFill()
-        bounds.fill()
-
-        // Subtle blueprint dot grid
-        let dotColor = isDark ? NSColor.white.withAlphaComponent(0.06) : NSColor.black.withAlphaComponent(0.06)
-        dotColor.setFill()
-        let step: CGFloat = 18
-        var y: CGFloat = 12
-        while y < bounds.height {
-            var x: CGFloat = 14
-            while x < bounds.width {
-                NSRect(x: x, y: y, width: 1.5, height: 1.5).fill()
-                x += step
+        // Pre-rendered recessed backdrop + blueprint dot grid (1 blit instead of 264 rect fills/frame)
+        if cachedGridImage == nil || cachedGridSize != bounds.size || cachedGridIsDark != isDark {
+            cachedGridSize = bounds.size
+            cachedGridIsDark = isDark
+            if bounds.width > 1 && bounds.height > 1 {
+                cachedGridImage = NSImage(size: bounds.size, flipped: true) { rect in
+                    (isDark
+                        ? NSColor.black.withAlphaComponent(0.32)
+                        : NSColor.black.withAlphaComponent(0.055))
+                        .setFill()
+                    rect.fill()
+                    let dotColor = isDark
+                        ? NSColor.white.withAlphaComponent(0.06)
+                        : NSColor.black.withAlphaComponent(0.06)
+                    dotColor.setFill()
+                    let step: CGFloat = 18
+                    var y: CGFloat = 12
+                    while y < rect.height {
+                        var x: CGFloat = 14
+                        while x < rect.width {
+                            NSRect(x: x, y: y, width: 1.5, height: 1.5).fill()
+                            x += step
+                        }
+                        y += step
+                    }
+                    return true
+                }
             }
-            y += step
         }
+        cachedGridImage?.draw(in: bounds)
 
         let ink = isDark ? NSColor.white : NSColor.black
         switch scene {
@@ -662,15 +771,25 @@ private final class WireframeStageView: NSView {
     }
 
     private func drawSymbol(_ name: String, in rect: NSRect, pointSize: CGFloat, color: NSColor) {
-        let cfg = NSImage.SymbolConfiguration(pointSize: pointSize, weight: .semibold)
-        guard let img = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
-            .withSymbolConfiguration(cfg)
-        else { return }
-        let tinted = NSImage(size: img.size, flipped: false) { drawRect in
-            img.draw(in: drawRect)
-            color.setFill()
-            drawRect.fill(using: .sourceAtop)
-            return true
+        let srgb = color.usingColorSpace(.sRGB) ?? color
+        let key = "\(name)|\(Int((pointSize * 10).rounded()))|\(Int((srgb.redComponent * 255).rounded()))|\(Int((srgb.greenComponent * 255).rounded()))|\(Int((srgb.blueComponent * 255).rounded()))|\(Int((srgb.alphaComponent * 255).rounded()))"
+        let tinted: NSImage
+        if let hit = cachedSymbols[key] {
+            tinted = hit
+        } else {
+            let cfg = NSImage.SymbolConfiguration(pointSize: pointSize, weight: .semibold)
+            guard let img = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
+                .withSymbolConfiguration(cfg)
+            else { return }
+            let rendered = NSImage(size: img.size, flipped: false) { drawRect in
+                img.draw(in: drawRect)
+                color.setFill()
+                drawRect.fill(using: .sourceAtop)
+                return true
+            }
+            if cachedSymbols.count > 64 { cachedSymbols.removeAll() }
+            cachedSymbols[key] = rendered
+            tinted = rendered
         }
         let sz = tinted.size
         let dst = NSRect(
@@ -750,11 +869,18 @@ private final class WireframeStageView: NSView {
             lineWidth: 1,
             radius: 14
         )
-        let icon = BespokeGlyphs.swishActionIcon(
-            for: action,
-            size: CGSize(width: 24, height: 17),
-            context: .tooltip
-        )
+        let icon: NSImage
+        if let cached = cachedSwishIcons[action] {
+            icon = cached
+        } else {
+            let rendered = BespokeGlyphs.swishActionIcon(
+                for: action,
+                size: CGSize(width: 24, height: 17),
+                context: .tooltip
+            )
+            cachedSwishIcons[action] = rendered
+            icon = rendered
+        }
         icon.draw(
             in: NSRect(x: pill.midX - 12, y: pill.midY - 8.5, width: 24, height: 17),
             from: .zero,

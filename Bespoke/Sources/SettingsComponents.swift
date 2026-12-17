@@ -99,6 +99,9 @@ final class IconBadgeView: NSView {
 final class SettingsCard: NSView {
     private let stack = NSStackView()
     private var dividers: [NSView] = []
+    private var dividerBeforeRow: [ObjectIdentifier: NSView] = [:]
+    private(set) var newFeatureRows: [NSView] = []
+    var onSubrowsCollapsedChanged: ((Bool) -> Void)?
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -128,18 +131,29 @@ final class SettingsCard: NSView {
         refreshColors()
     }
 
-    func addRow(_ row: NSView) {
+    func addRow(_ row: NSView, isNewFeature: Bool = false) {
         if !stack.arrangedSubviews.isEmpty {
             let sep = makeDivider()
             stack.addArrangedSubview(sep)
             sep.leadingAnchor.constraint(equalTo: stack.leadingAnchor, constant: 14).isActive = true
             sep.trailingAnchor.constraint(equalTo: stack.trailingAnchor, constant: -14).isActive = true
             dividers.append(sep)
+            dividerBeforeRow[ObjectIdentifier(row)] = sep
         }
         row.translatesAutoresizingMaskIntoConstraints = false
         stack.addArrangedSubview(row)
         row.leadingAnchor.constraint(equalTo: stack.leadingAnchor).isActive = true
         row.trailingAnchor.constraint(equalTo: stack.trailingAnchor).isActive = true
+
+        if isNewFeature {
+            newFeatureRows.append(row)
+        }
+    }
+
+    /// Shows or hides a specific row together with its leading hairline divider.
+    func setRow(_ row: NSView, hidden: Bool) {
+        row.isHidden = hidden
+        dividerBeforeRow[ObjectIdentifier(row)]?.isHidden = hidden
     }
 
     /// Collapses or expands every row after the first row (along with their hairline separators).
@@ -148,6 +162,7 @@ final class SettingsCard: NSView {
         for view in stack.arrangedSubviews.dropFirst() {
             view.isHidden = collapsed
         }
+        onSubrowsCollapsedChanged?(collapsed)
     }
 
     private func makeDivider() -> NSView {
@@ -197,7 +212,169 @@ func makeSectionHeader(_ text: String, topPadding: CGFloat = 8) -> NSView {
     return wrap
 }
 
-// MARK: - Toggle Row (`NSSwitch`) with Optional Inline Modifier Key Recorder
+// MARK: - Unclipped Margin "What's New" Accent Dot
+
+@MainActor
+final class AdaptiveFeatureDotView: NSView {
+    private let diameter: CGFloat
+
+    init(diameter: CGFloat = 7) {
+        self.diameter = diameter
+        super.init(frame: NSRect(x: 0, y: 0, width: diameter, height: diameter))
+        translatesAutoresizingMaskIntoConstraints = false
+        toolTip = "New in this update"
+        NSLayoutConstraint.activate([
+            widthAnchor.constraint(equalToConstant: diameter),
+            heightAnchor.constraint(equalToConstant: diameter),
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
+
+    override var isOpaque: Bool { false }
+
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor.controlAccentColor.setFill()
+        NSBezierPath(ovalIn: bounds).fill()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+}
+
+// MARK: - Hover Info Icon with Popover
+
+@MainActor
+final class InfoHoverPopoverButton: NSView {
+    private let infoText: String
+    private let iconView = NSImageView()
+    private var tracking: NSTrackingArea?
+    private var popover: NSPopover?
+    private var closeWorkItem: DispatchWorkItem?
+    private var isHovered = false
+
+    init(infoText: String) {
+        self.infoText = infoText
+        super.init(frame: NSRect(x: 0, y: 0, width: 18, height: 18))
+        translatesAutoresizingMaskIntoConstraints = false
+
+        let cfg = NSImage.SymbolConfiguration(pointSize: 12.5, weight: .regular)
+        iconView.image = NSImage(systemSymbolName: "info.circle", accessibilityDescription: "More information")?
+            .withSymbolConfiguration(cfg)
+        iconView.imageScaling = .scaleProportionallyDown
+        iconView.contentTintColor = .tertiaryLabelColor
+        iconView.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(iconView)
+
+        NSLayoutConstraint.activate([
+            widthAnchor.constraint(equalToConstant: 18),
+            heightAnchor.constraint(equalToConstant: 18),
+            iconView.centerXAnchor.constraint(equalTo: centerXAnchor),
+            iconView.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        let area = NSTrackingArea(
+            rect: bounds.insetBy(dx: -2, dy: -2),
+            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        tracking = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        isHovered = true
+        iconView.contentTintColor = .labelColor
+        closeWorkItem?.cancel()
+        closeWorkItem = nil
+        showPopover()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        isHovered = false
+        iconView.contentTintColor = .tertiaryLabelColor
+        scheduleClose()
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        if popover?.isShown == true {
+            closePopover()
+        } else {
+            showPopover()
+        }
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        if newWindow == nil {
+            closePopover()
+        }
+    }
+
+    private func showPopover() {
+        guard window != nil else { return }
+        if popover?.isShown == true { return }
+
+        let pop = NSPopover()
+        pop.behavior = .semitransient
+        pop.animates = true
+
+        let vc = NSViewController()
+        let root = NSView()
+        root.translatesAutoresizingMaskIntoConstraints = false
+
+        let label = NSTextField(wrappingLabelWithString: infoText)
+        label.font = .systemFont(ofSize: 11.5, weight: .regular)
+        label.textColor = .labelColor
+        label.maximumNumberOfLines = 0
+        label.preferredMaxLayoutWidth = 248
+        label.translatesAutoresizingMaskIntoConstraints = false
+        root.addSubview(label)
+
+        NSLayoutConstraint.activate([
+            label.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 12),
+            label.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -12),
+            label.topAnchor.constraint(equalTo: root.topAnchor, constant: 10),
+            label.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -10),
+            root.widthAnchor.constraint(equalToConstant: 272),
+        ])
+
+        vc.view = root
+        pop.contentViewController = vc
+        pop.show(relativeTo: bounds, of: self, preferredEdge: .maxY)
+        self.popover = pop
+    }
+
+    private func scheduleClose() {
+        closeWorkItem?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, !self.isHovered else { return }
+            self.closePopover()
+        }
+        closeWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(120), execute: work)
+    }
+
+    private func closePopover() {
+        closeWorkItem?.cancel()
+        closeWorkItem = nil
+        popover?.performClose(nil)
+        popover = nil
+    }
+}
+
+// MARK: - Toggle Row (`NSSwitch`) with Optional Inline Modifier Key Recorder & Info Popover
 
 @MainActor
 final class SettingsToggleRow: NSView {
@@ -208,6 +385,8 @@ final class SettingsToggleRow: NSView {
         title: String,
         symbolName: String? = nil,
         leadingImage: NSImage? = nil,
+        leadingIndent: CGFloat = 0,
+        infoPopoverText: String? = nil,
         modifier: SwishModifierMask? = nil,
         onModifierChange: ((SwishModifierMask) -> Void)? = nil
     ) {
@@ -229,7 +408,7 @@ final class SettingsToggleRow: NSView {
         } else if let symbolName {
             let icon = NSImageView()
             icon.image = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)
-            icon.contentTintColor = .secondaryLabelColor
+            icon.contentTintColor = leadingIndent > 0 ? .tertiaryLabelColor : .secondaryLabelColor
             icon.translatesAutoresizingMaskIntoConstraints = false
             icon.widthAnchor.constraint(equalToConstant: 16).isActive = true
             icon.heightAnchor.constraint(equalToConstant: 16).isActive = true
@@ -242,13 +421,18 @@ final class SettingsToggleRow: NSView {
         }
 
         let titleLbl = NSTextField(labelWithString: title)
-        titleLbl.font = .systemFont(ofSize: 13, weight: .regular)
-        titleLbl.textColor = .labelColor
+        titleLbl.font = .systemFont(ofSize: leadingIndent > 0 ? 12.5 : 13, weight: .regular)
+        titleLbl.textColor = leadingIndent > 0 ? .secondaryLabelColor : .labelColor
         row.addArrangedSubview(titleLbl)
 
         let spacer = NSView()
         spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
         row.addArrangedSubview(spacer)
+
+        if let infoPopoverText {
+            let infoBtn = InfoHoverPopoverButton(infoText: infoPopoverText)
+            row.addArrangedSubview(infoBtn)
+        }
 
         toggle.controlSize = .small
         toggle.target = self
@@ -256,10 +440,10 @@ final class SettingsToggleRow: NSView {
         row.addArrangedSubview(toggle)
 
         NSLayoutConstraint.activate([
-            row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
+            row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14 + leadingIndent),
             row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
-            row.topAnchor.constraint(equalTo: topAnchor, constant: 10),
-            row.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -10),
+            row.topAnchor.constraint(equalTo: topAnchor, constant: leadingIndent > 0 ? 8 : 10),
+            row.bottomAnchor.constraint(equalTo: bottomAnchor, constant: leadingIndent > 0 ? -8 : -10),
         ])
     }
 
@@ -2110,8 +2294,8 @@ final class KeyableSheetWindow: NSWindow {
 final class ConfirmationSheetController {
     private weak var hostWindow: NSWindow?
     private var sheetWindow: KeyableSheetWindow?
-    private var keyMonitor: Any?
-    private var clickOutsideMonitor: Any?
+    private nonisolated(unsafe) var keyMonitor: Any?
+    private nonisolated(unsafe) var clickOutsideMonitor: Any?
     private var didFinish = false
     private let onComplete: (Bool) -> Void
 
@@ -2219,6 +2403,15 @@ final class ConfirmationSheetController {
         window.beginSheet(sheetWindow) { [weak self] _ in
             self?.teardown()
         }
+    }
+
+    func dismiss(confirmed: Bool = false) {
+        finish(confirmed: confirmed)
+    }
+
+    deinit {
+        if let monitor = keyMonitor { NSEvent.removeMonitor(monitor) }
+        if let monitor = clickOutsideMonitor { NSEvent.removeMonitor(monitor) }
     }
 
     private func finish(confirmed: Bool) {

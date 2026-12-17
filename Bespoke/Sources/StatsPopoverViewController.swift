@@ -64,12 +64,11 @@ final class StatsPopoverViewController: NSViewController {
     private let diskRateLabel = NSTextField(labelWithString: "")
     private let diskBar = HorizontalMeterBar()
 
-    // 6. Network Row (practical Wi-Fi quality + ping + live rates)
+    // 6. Network Row (ping + live rates; 0-10 signal score lives in the nested Wi-Fi flyout)
     private let netSection = HoverSectionView(
         section: .network, insets: NSEdgeInsets(top: 9, left: 13, bottom: 9, right: 13))
     private let netStatusDot = AdaptiveDotView(color: StatsPalette.sage, diameter: 7)
     private let netTitleLabel = NSTextField(labelWithString: "Wi-Fi")
-    private let netQualityBadge = StatusBadgePill(text: "10/10", color: StatsPalette.sage)
     private let netRateLabel = NSTextField(labelWithString: "")
     private let netPingLabel = NSTextField(labelWithString: "—")
 
@@ -218,9 +217,10 @@ final class StatsPopoverViewController: NSViewController {
                 let sp = NSView()
                 sp.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
+                let chargeColor = StatsPalette.batteryLevelColor(acc.percent)
                 let pct = NSTextField(labelWithString: "\(acc.percent)%")
                 pct.font = .monospacedDigitSystemFont(ofSize: 11.5, weight: .semibold)
-                pct.textColor = acc.percent <= 20 ? StatsPalette.coral : StatsInk.secondary
+                pct.textColor = acc.percent <= 30 ? chargeColor : StatsInk.secondary
 
                 head.addArrangedSubview(icon)
                 head.addArrangedSubview(name)
@@ -229,9 +229,7 @@ final class StatsPopoverViewController: NSViewController {
 
                 let bar = HorizontalMeterBar()
                 bar.heightAnchor.constraint(equalToConstant: 4.5).isActive = true
-                bar.setFraction(
-                    Double(acc.percent) / 100.0,
-                    color: acc.percent <= 20 ? StatsPalette.coral : StatsPalette.blue)
+                bar.setFraction(Double(acc.percent) / 100.0, color: chargeColor)
 
                 item.addArrangedSubview(head)
                 item.addArrangedSubview(bar)
@@ -285,19 +283,19 @@ final class StatsPopoverViewController: NSViewController {
         cpuTempRing.update(
             progress: (cpuT ?? 0) / 105.0,
             valueText: TelemetryFormat.temp(cpuT),
-            color: StatsPalette.tempColor(cpuT)
+            color: StatsPalette.tempColor(cpuT, kind: .cpu)
         )
         let ssdT = sensors.ssdTempC
         ssdTempRing.update(
-            progress: (ssdT ?? 0) / 85.0,
+            progress: (ssdT ?? 0) / 75.0,
             valueText: TelemetryFormat.temp(ssdT),
-            color: StatsPalette.tempColor(ssdT)
+            color: StatsPalette.tempColor(ssdT, kind: .ssd)
         )
         let batT = sensors.batteryTempC ?? battery.temperatureC
         batTempRing.update(
-            progress: (batT ?? 0) / 60.0,
+            progress: (batT ?? 0) / 50.0,
             valueText: TelemetryFormat.temp(batT),
-            color: StatsPalette.tempColor(batT)
+            color: StatsPalette.tempColor(batT, kind: .battery)
         )
         gpuRing.update(
             progress: gpu.devicePercent / 100.0,
@@ -312,7 +310,8 @@ final class StatsPopoverViewController: NSViewController {
         pressureRing.update(
             progress: mem.pressurePercent / 100.0,
             valueText: String(format: "%.0f%%", mem.pressurePercent),
-            color: StatsPalette.pressureColor(mem.pressurePercent)
+            color: StatsPalette.pressureColor(mem.pressurePercent),
+            gradient: { StatsPalette.pressureGradientColor(at: $0) }
         )
         let total = max(1.0, Double(mem.totalBytes))
         memoryRing.update(
@@ -329,25 +328,26 @@ final class StatsPopoverViewController: NSViewController {
         diskNameLabel.stringValue = disk.volumeName
         diskAvailLabel.stringValue = "\(TelemetryFormat.gigabytes(disk.freeBytes)) available"
         diskRateLabel.stringValue = String(format: "%.0f%% used", disk.usedPercent)
-        let barColor = disk.usedPercent >= 88 ? StatsPalette.coral : StatsPalette.blue
-        diskBar.setFraction(disk.usedPercent / 100.0, color: barColor)
+        diskBar.setFraction(
+            disk.usedPercent / 100.0,
+            color: StatsPalette.storageUsedColor(disk.usedPercent))
     }
 
     private func updateNetwork(_ net: NetworkSnapshot) {
         let isOnline = net.ipAddress != "Offline"
-        netStatusDot.setColor(isOnline ? StatsPalette.sage : StatsPalette.coral)
-
-        if let rssi = net.wifiRSSI {
+        if !isOnline {
+            netStatusDot.setColor(StatsPalette.wifiScoreColor(0))
+        } else if let rssi = net.wifiRSSI {
             let quality = TelemetryMath.wifiQuality(rssi: rssi, noise: net.wifiNoise)
+            netStatusDot.setColor(StatsPalette.wifiScoreColor(quality.scoreOutOf10))
+        } else {
+            netStatusDot.setColor(StatsPalette.wifiScoreColor(10))
+        }
+
+        if net.wifiRSSI != nil {
             netTitleLabel.stringValue = net.wifiSSID ?? "Wi-Fi"
-            netQualityBadge.isHidden = false
-            netQualityBadge.update(
-                text: "\(quality.scoreOutOf10)/10",
-                color: StatsPalette.wifiColor(quality.grade)
-            )
         } else {
             netTitleLabel.stringValue = isOnline ? net.interfaceName : "Offline"
-            netQualityBadge.isHidden = true
         }
 
         let totalNet = net.bytesInPerSec + net.bytesOutPerSec
@@ -358,12 +358,18 @@ final class StatsPopoverViewController: NSViewController {
             netRateLabel.stringValue = ""
         }
 
-        if let ms = net.pingMs {
-            netPingLabel.stringValue = "\(ms) ms"
-            netPingLabel.textColor = ms < 60 ? StatsInk.primary : StatsPalette.amber
+        if config.enableOnlineNetworkTools {
+            netPingLabel.isHidden = false
+            if let ms = net.pingMs {
+                netPingLabel.stringValue = "\(ms) ms"
+                netPingLabel.textColor = ms < 60 ? StatsInk.primary : StatsPalette.amber
+            } else {
+                netPingLabel.stringValue = isOnline ? "…" : "—"
+                netPingLabel.textColor = StatsInk.muted
+            }
         } else {
-            netPingLabel.stringValue = isOnline ? "…" : "—"
-            netPingLabel.textColor = StatsInk.muted
+            netPingLabel.isHidden = true
+            netPingLabel.stringValue = ""
         }
     }
 
@@ -564,7 +570,6 @@ final class StatsPopoverViewController: NSViewController {
 
         row.addArrangedSubview(netStatusDot)
         row.addArrangedSubview(netTitleLabel)
-        row.addArrangedSubview(netQualityBadge)
         row.addArrangedSubview(netRateLabel)
         row.addArrangedSubview(sp)
         row.addArrangedSubview(netPingLabel)

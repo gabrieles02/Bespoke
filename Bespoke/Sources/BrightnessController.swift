@@ -21,6 +21,7 @@ enum BrightnessController {
         label: "com.bespoke.app.ddc", qos: .userInitiated)
     private static let stateLock = UnfairLock()
     private nonisolated(unsafe) static var enabledFlag = false
+    private nonisolated(unsafe) static var sleepingFlag = false
     private nonisolated(unsafe) static var knownDDC: Set<CGDirectDisplayID> = []
     private nonisolated(unsafe) static var failedProbes: [CGDirectDisplayID: CFAbsoluteTime] = [:]
     private nonisolated(unsafe) static var swallowedKeys: Set<BrightnessMediaKey> = []
@@ -67,7 +68,22 @@ enum BrightnessController {
     }
 
     @MainActor
+    static func pauseForSleep() {
+        stateLock.withLock {
+            sleepingFlag = true
+            swallowedKeys.removeAll()
+        }
+        ddcQueue.async {
+            for item in reconfigWorkItems.values { item.cancel() }
+            reconfigWorkItems.removeAll()
+            for item in wakeRetryItems { item.cancel() }
+            wakeRetryItems.removeAll()
+        }
+    }
+
+    @MainActor
     static func refresh() {
+        stateLock.withLock { sleepingFlag = false }
         let enabled = store?.externalBrightnessEnabled == true
         let hasExt = hasEligibleExternalDisplay()
         ddcQueue.async {
@@ -122,15 +138,14 @@ enum BrightnessController {
         }
         if ShortcutCaptureSession.isRecordingAnywhereAtomic { return .pass }
 
-        let enabled = stateLock.withLock { enabledFlag }
-        guard enabled else { return .pass }
-
         let parsed: (key: BrightnessMediaKey, isDown: Bool)?
         let modifiers: NSEvent.ModifierFlags
 
         if type == .keyDown || type == .keyUp {
+            // Fast-path reject normal typing before acquiring `stateLock`.
             let keyCode = event.getIntegerValueField(.keyboardEventKeycode)
             guard let key = BrightnessKey.parseKeyCode(keyCode) else { return .pass }
+            guard stateLock.withLock({ enabledFlag }) else { return .pass }
             let flags = event.flags
             // Don't hijack Cmd/Ctrl+F14/F15 user shortcuts.
             if flags.contains(.maskCommand) || flags.contains(.maskControl) {
@@ -142,6 +157,7 @@ enum BrightnessController {
             parsed = (key, type == .keyDown)
             modifiers = mods
         } else {
+            guard stateLock.withLock({ enabledFlag }) else { return .pass }
             guard let nsEvent = NSEvent(cgEvent: event) else { return .pass }
             parsed = BrightnessKey.parseAuxControl(
                 subtype: nsEvent.subtype.rawValue, data1: nsEvent.data1)
@@ -166,7 +182,7 @@ enum BrightnessController {
                 ExternalBrightnessTarget.intercepts(
                     isBuiltin: isBuiltin,
                     hasDDC: canAttempt,
-                    enabled: enabled)
+                    enabled: true)
             else { return .pass }
 
             stateLock.withLock { _ = swallowedKeys.insert(key) }
@@ -348,6 +364,16 @@ enum BrightnessController {
                 current: current, max: maximum, timestamp: CFAbsoluteTimeGetCurrent())
         } else {
             levels.removeValue(forKey: step.displayID)
+            if cached == nil && read == nil {
+                // Both read and write failed (e.g. non-DDC HDMI TV/capture card): evict and back off
+                // so brightness keys stop stalling and pass through cleanly to macOS.
+                transports.removeValue(forKey: step.displayID)
+                let failTime = CFAbsoluteTimeGetCurrent()
+                stateLock.withLock {
+                    _ = knownDDC.remove(step.displayID)
+                    failedProbes[step.displayID] = failTime
+                }
+            }
         }
     }
 
@@ -383,9 +409,10 @@ enum BrightnessController {
         _ displayID: CGDirectDisplayID, flags: CGDisplayChangeSummaryFlags
     ) {
         if flags.contains(.beginConfigurationFlag) { return }
+        let (isEnabled, isSleeping) = stateLock.withLock { (enabledFlag, sleepingFlag) }
+        guard isEnabled && !isSleeping else { return }
         // Re-evaluate whether the brightness event-tap slot should be active whenever displays change.
         DispatchQueue.main.async { apply() }
-        guard stateLock.withLock({ enabledFlag }) else { return }
 
         let removed = flags.contains(.removeFlag)
         let ineligible = removed
@@ -405,7 +432,7 @@ enum BrightnessController {
 
             let work = DispatchWorkItem {
                 reconfigWorkItems.removeValue(forKey: displayID)
-                guard stateLock.withLock({ enabledFlag }) else { return }
+                guard stateLock.withLock({ enabledFlag && !sleepingFlag }) else { return }
                 if let transport = resolvedTransport(displayID),
                     let read = DDCClient.readLuminance(transport)
                 {

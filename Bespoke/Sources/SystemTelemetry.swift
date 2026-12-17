@@ -735,11 +735,20 @@ final class SystemTelemetry {
 
     func updateConfig(_ config: StatsConfig) {
         guard !started || self.config != config else { return }
+        let onlineEnabled = config.showNetwork && config.enableOnlineNetworkTools
         self.config = config
+        if !onlineEnabled {
+            NetworkSpeedTester.shared.cancel()
+            worker.clearOnlineNetworkCaches()
+        }
         guard started else { return }
         reconcileActivity()
         if isPopoverOpen {
             sampleNow(full: true, includeProcesses: true)
+            if onlineEnabled {
+                worker.refreshPublicIPIfStale()
+                worker.measurePingAsync()
+            }
         } else if config.menuBarMode != .hidden {
             sampleBatteryOnly()
         }
@@ -756,7 +765,7 @@ final class SystemTelemetry {
         reconcileActivity()
         if open {
             sampleNow(full: true, includeProcesses: true)
-            if config.showNetwork {
+            if config.showNetwork && config.enableOnlineNetworkTools {
                 worker.refreshPublicIPIfStale()
                 worker.measurePingAsync()
             }
@@ -822,7 +831,8 @@ final class SystemTelemetry {
                 // Warm processes on tick 1 for immediate accurate CPU deltas, then only while a process flyout is hovered.
                 let needProcs = self.activeFlyoutNeedsProcesses || self.openTickCount == 1
                 self.sampleNow(full: true, includeProcesses: needProcs)
-                if self.config.showNetwork && (self.openTickCount % 2 == 0)
+                if self.config.showNetwork && self.config.enableOnlineNetworkTools
+                    && (self.openTickCount % 2 == 0)
                     && self.latest.network.ipAddress != "Offline"
                 {
                     self.worker.measurePingAsync()
@@ -1009,12 +1019,13 @@ private final class TelemetryWorker: @unchecked Sendable {
         time: CFAbsoluteTime
     )?
 
-    // Cached slow-changing metadata (avoids 1 Hz APFS XPC and CoreWLAN XPC spam).
+    // Cached slow-changing metadata (avoids 1 Hz APFS XPC, CoreWLAN XPC, and Bluetooth IOPS spam).
     private var cachedVolume: (name: String, total: UInt64, free: UInt64, time: CFAbsoluteTime)?
     private var cachedWiFi: (
         ssid: String?, rssi: Int?, noise: Int?, txRate: Double?, channel: Int?, band: String?,
         time: CFAbsoluteTime
     )?
+    private var cachedBluetooth: (items: [BluetoothBattery], time: CFAbsoluteTime)?
 
     private var peakNetIn: Double = 0
     private var peakNetOut: Double = 0
@@ -1028,7 +1039,20 @@ private final class TelemetryWorker: @unchecked Sendable {
     private var _cachedPingMs: Int?
     private var _pingInFlight = false
 
+    private enum HIDThermalKind {
+        case die
+        case nand
+        case battery
+        case device
+    }
+
     private var hidClientObj: AnyObject?
+    private var hidThermalSensors: [(service: AnyObject, kind: HIDThermalKind, name: String)]?
+    private var smcConn: io_connect_t = 0
+    private var smcKeyInfoCache: [UInt32: (dataSize: UInt32, dataType: UInt32)] = [:]
+    private var smcHasFans: Bool?
+    private var gpuService: io_service_t = 0
+    private var pidNameCache: [pid_t: String] = [:]
 
     /// Cached Mach host send right (deallocated in `deinit` to avoid leaking send-right refcounts).
     private let hostPort: mach_port_t = mach_host_self()
@@ -1067,14 +1091,27 @@ private final class TelemetryWorker: @unchecked Sendable {
 
     deinit {
         bgTimer?.cancel()
+        if smcConn != 0 { IOServiceClose(smcConn) }
+        if gpuService != 0 { IOObjectRelease(gpuService) }
         mach_port_deallocate(mach_task_self_, hostPort)
     }
 
     func clearTransientCaches() {
         queue.async { [self] in
             self.prevProc = nil
+            self.pidNameCache.removeAll(keepingCapacity: false)
+            self.hidThermalSensors = nil
             self.hidClientObj = nil
+            if self.smcConn != 0 {
+                IOServiceClose(self.smcConn)
+                self.smcConn = 0
+            }
+            if self.gpuService != 0 {
+                IOObjectRelease(self.gpuService)
+                self.gpuService = 0
+            }
             self.cachedWiFi = nil
+            self.cachedBluetooth = nil
             self.flushBatteryHistoryLocked(force: false)
         }
     }
@@ -1094,7 +1131,9 @@ private final class TelemetryWorker: @unchecked Sendable {
             self.bgTimer?.cancel()
             self.bgTickCount = 0
             let t = DispatchSource.makeTimerSource(queue: self.queue)
-            t.schedule(deadline: .now() + .seconds(5), repeating: .seconds(5), leeway: .seconds(2))
+            // 10 s cadence + 4 s leeway cuts closed-popover CPU wakeups in half (6/min) and lets
+            // macOS coalesce them into existing system timer ticks while still populating 5m/15m charts.
+            t.schedule(deadline: .now() + .seconds(10), repeating: .seconds(10), leeway: .seconds(4))
             t.setEventHandler { [weak self] in
                 guard let self else { return }
                 self.bgTickCount &+= 1
@@ -1105,8 +1144,8 @@ private final class TelemetryWorker: @unchecked Sendable {
                     _ = self.readNetwork(includeWiFi: false, isLiveTick: false, attachHistories: false)
                 }
                 let refreshCharging =
-                    wantsChargingRefresh && self.lastKnownBatteryIsCharging && (self.bgTickCount % 6 == 0)
-                let recordHistory = (self.bgTickCount % 60 == 0)  // ~5 min
+                    wantsChargingRefresh && self.lastKnownBatteryIsCharging && (self.bgTickCount % 3 == 0)
+                let recordHistory = (self.bgTickCount % 30 == 0)  // ~5 min
                 if refreshCharging || recordHistory {
                     let bat = self.readBattery(
                         includeAccessories: false,
@@ -1194,7 +1233,10 @@ private final class TelemetryWorker: @unchecked Sendable {
             }
             if config.showNetwork {
                 snap.network = readNetwork(
-                    includeWiFi: includeLive, isLiveTick: includeLive, attachHistories: includeLive)
+                    includeWiFi: includeLive,
+                    isLiveTick: includeLive,
+                    attachHistories: includeLive,
+                    includeOnlineData: config.enableOnlineNetworkTools)
             }
             if full && config.showDisk {
                 snap.disk = readDisk()
@@ -1212,6 +1254,14 @@ private final class TelemetryWorker: @unchecked Sendable {
     }
 
     // MARK: - Async Public IP (Cached 5 min, Popover-Only) & Live TCP Ping
+
+    func clearOnlineNetworkCaches() {
+        auxLock.withLock {
+            _cachedPublicIP = nil
+            _lastPublicIPFetch = 0
+            _cachedPingMs = nil
+        }
+    }
 
     func refreshPublicIPIfStale() {
         let shouldFetch: Bool = auxLock.withLock {
@@ -1445,9 +1495,16 @@ private final class TelemetryWorker: @unchecked Sendable {
     }
 
     private func readBluetoothAccessories() -> [BluetoothBattery] {
+        let now = CFAbsoluteTimeGetCurrent()
+        if let cached = cachedBluetooth, (now - cached.time) < 5.0 {
+            return cached.items
+        }
         guard let blob = bespokeCopyPowerSourcesByType(4)?.takeRetainedValue(),
             let list = IOPSCopyPowerSourcesList(blob)?.takeRetainedValue() as? [CFTypeRef]
-        else { return [] }
+        else {
+            cachedBluetooth = ([], now)
+            return []
+        }
 
         var results: [BluetoothBattery] = []
         for ps in list {
@@ -1467,6 +1524,7 @@ private final class TelemetryWorker: @unchecked Sendable {
                     isCharging: isCharging
                 ))
         }
+        cachedBluetooth = (results, now)
         return results
     }
 
@@ -1588,24 +1646,37 @@ private final class TelemetryWorker: @unchecked Sendable {
 
     private func readGPU() -> GPUSnapshot {
         var snap = GPUSnapshot()
-        var iter: io_iterator_t = 0
-        guard IOServiceGetMatchingServices(
-            kIOMainPortDefault, IOServiceMatching("IOAccelerator"), &iter) == KERN_SUCCESS
-        else {
+        if gpuService == 0 {
+            var iter: io_iterator_t = 0
+            if IOServiceGetMatchingServices(
+                kIOMainPortDefault, IOServiceMatching("IOAccelerator"), &iter) == KERN_SUCCESS
+            {
+                defer { IOObjectRelease(iter) }
+                while case let svc = IOIteratorNext(iter), svc != 0 {
+                    var propsRef: Unmanaged<CFMutableDictionary>?
+                    if IORegistryEntryCreateCFProperties(svc, &propsRef, kCFAllocatorDefault, 0)
+                        == KERN_SUCCESS,
+                        let props = propsRef?.takeRetainedValue() as? [String: Any],
+                        props["PerformanceStatistics"] != nil
+                    {
+                        gpuService = svc
+                        break
+                    }
+                    IOObjectRelease(svc)
+                }
+            }
+        }
+        guard gpuService != 0 else {
             snap.history = gpuHistory.orderedValues()
             return snap
         }
-        defer { IOObjectRelease(iter) }
 
-        while case let svc = IOIteratorNext(iter), svc != 0 {
-            defer { IOObjectRelease(svc) }
-            var propsRef: Unmanaged<CFMutableDictionary>?
-            guard IORegistryEntryCreateCFProperties(svc, &propsRef, kCFAllocatorDefault, 0)
-                == KERN_SUCCESS,
-                let props = propsRef?.takeRetainedValue() as? [String: Any],
-                let stats = props["PerformanceStatistics"] as? [String: Any]
-            else { continue }
-
+        var propsRef: Unmanaged<CFMutableDictionary>?
+        if IORegistryEntryCreateCFProperties(gpuService, &propsRef, kCFAllocatorDefault, 0)
+            == KERN_SUCCESS,
+            let props = propsRef?.takeRetainedValue() as? [String: Any],
+            let stats = props["PerformanceStatistics"] as? [String: Any]
+        {
             snap.isAvailable = true
             if let model = props["model"] as? String, !model.isEmpty {
                 snap.modelName = model
@@ -1615,7 +1686,9 @@ private final class TelemetryWorker: @unchecked Sendable {
             snap.tilerPercent = (stats["Tiler Utilization %"] as? NSNumber)?.doubleValue ?? 0
             snap.inUseMemoryBytes = (stats["In use system memory"] as? NSNumber)?.uint64Value ?? 0
             snap.allocatedMemoryBytes = (stats["Alloc system memory"] as? NSNumber)?.uint64Value ?? 0
-            break
+        } else {
+            IOObjectRelease(gpuService)
+            gpuService = 0
         }
 
         gpuHistory.append(snap.devicePercent)
@@ -1648,38 +1721,57 @@ private final class TelemetryWorker: @unchecked Sendable {
                 hidClientObj = created
             }
         }
+        if hidThermalSensors == nil, let clientObj = hidClientObj,
+            let services = bespokeHIDClientCopyServices(
+                Unmanaged.passUnretained(clientObj).toOpaque()
+            )?.takeRetainedValue() as? [AnyObject]
+        {
+            var matched: [(service: AnyObject, kind: HIDThermalKind, name: String)] = []
+            matched.reserveCapacity(16)
+            for svcObj in services {
+                let svcPtr = Unmanaged.passUnretained(svcObj).toOpaque()
+                guard let nameObj = bespokeHIDServiceCopyProperty(svcPtr, "Product" as CFString)?
+                    .takeRetainedValue() as? String
+                else { continue }
+                let lower = nameObj.lowercased()
+                if lower.contains("tdie") {
+                    matched.append((svcObj, .die, nameObj))
+                } else if lower.contains("nand") {
+                    matched.append((svcObj, .nand, "SSD NAND"))
+                } else if lower.contains("battery") || lower.contains("gas gauge") {
+                    matched.append((svcObj, .battery, nameObj))
+                } else if lower.contains("tdev") {
+                    matched.append((svcObj, .device, nameObj))
+                }
+            }
+            hidThermalSensors = matched
+        }
 
         var dieTemps: [Double] = []
         var batTemps: [Double] = []
         var ssdTemps: [Double] = []
         var namedTemps: [String: Double] = [:]
 
-        if let clientObj = hidClientObj,
-            let services = bespokeHIDClientCopyServices(
-                Unmanaged.passUnretained(clientObj).toOpaque()
-            )?.takeRetainedValue() as? [AnyObject]
-        {
-            for svcObj in services {
-                let svcPtr = Unmanaged.passUnretained(svcObj).toOpaque()
-                guard let nameObj = bespokeHIDServiceCopyProperty(svcPtr, "Product" as CFString)?
-                    .takeRetainedValue() as? String,
-                    let evObj = bespokeHIDServiceCopyEvent(svcPtr, 15, 0, 0)?.takeRetainedValue()
+        if let sensors = hidThermalSensors {
+            for entry in sensors {
+                let svcPtr = Unmanaged.passUnretained(entry.service).toOpaque()
+                guard let evObj = bespokeHIDServiceCopyEvent(svcPtr, 15, 0, 0)?.takeRetainedValue()
                 else { continue }
                 let temp = bespokeHIDEventGetFloatValue(
                     Unmanaged.passUnretained(evObj).toOpaque(), 15 << 16)
                 guard temp > 10 && temp < 125 else { continue }
 
-                let lower = nameObj.lowercased()
-                if lower.contains("tdie") {
+                switch entry.kind {
+                case .die:
                     dieTemps.append(temp)
-                    namedTemps[nameObj] = temp
-                } else if lower.contains("nand") {
+                    namedTemps[entry.name] = temp
+                case .nand:
                     ssdTemps.append(temp)
                     namedTemps["SSD NAND"] = max(namedTemps["SSD NAND"] ?? 0, temp)
-                } else if lower.contains("battery") || lower.contains("gas gauge") {
+                case .battery:
                     batTemps.append(temp)
-                } else if lower.contains("tdev") {
-                    namedTemps[nameObj] = temp
+                case .device:
+                    namedTemps[entry.name] = temp
                 }
             }
         }
@@ -1695,38 +1787,49 @@ private final class TelemetryWorker: @unchecked Sendable {
             snap.batteryTempC = batTemps.reduce(0, +) / Double(batTemps.count)
         }
 
-        let smcSvc = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleSMC"))
-        if smcSvc != 0 {
-            defer { IOObjectRelease(smcSvc) }
-            var conn: io_connect_t = 0
-            if IOServiceOpen(smcSvc, mach_task_self_, 0, &conn) == KERN_SUCCESS {
-                defer { IOServiceClose(conn) }
-
-                if let pstr = Self.readSMCFloat(conn, "PSTR"), pstr > 0.1 && pstr < 300 {
-                    snap.systemPowerWatts = pstr
+        if smcConn == 0 {
+            let smcSvc = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleSMC"))
+            if smcSvc != 0 {
+                defer { IOObjectRelease(smcSvc) }
+                var conn: io_connect_t = 0
+                if IOServiceOpen(smcSvc, mach_task_self_, 0, &conn) == KERN_SUCCESS {
+                    smcConn = conn
                 }
-                if let pdtr = Self.readSMCFloat(conn, "PDTR"), pdtr > 0.1 && pdtr < 300 {
-                    snap.dcInPowerWatts = pdtr
-                }
-                if snap.cpuTempC == nil, let tp = Self.readSMCFloat(conn, "Tp01"), tp > 15 && tp < 120 {
-                    snap.cpuTempC = tp
-                }
-                if snap.batteryTempC == nil, let tb = Self.readSMCFloat(conn, "TB0T"), tb > 10 && tb < 80 {
-                    snap.batteryTempC = tb
-                }
-                if let fanCount = Self.readSMCUInt8(conn, "FNum"), fanCount > 0, fanCount <= 4 {
-                    for i in 0..<Int(fanCount) {
-                        let actual = Self.readSMCFanRPM(conn, "F\(i)Ac") ?? 0
-                        let minR = Self.readSMCFanRPM(conn, "F\(i)Mn") ?? 0
-                        let maxR = Self.readSMCFanRPM(conn, "F\(i)Mx") ?? 6000
-                        snap.fans.append(
-                            FanReading(
-                                name: fanCount == 1 ? "Fan" : "Fan \(i + 1)",
-                                rpm: actual,
-                                minRPM: minR,
-                                maxRPM: max(maxR, 1000)
-                            ))
+            }
+        }
+        if smcConn != 0 {
+            let conn = smcConn
+            if let pstr = readSMCFloat(conn, "PSTR"), pstr > 0.1 && pstr < 300 {
+                snap.systemPowerWatts = pstr
+            }
+            if let pdtr = readSMCFloat(conn, "PDTR"), pdtr > 0.1 && pdtr < 300 {
+                snap.dcInPowerWatts = pdtr
+            }
+            if snap.cpuTempC == nil, let tp = readSMCFloat(conn, "Tp01"), tp > 15 && tp < 120 {
+                snap.cpuTempC = tp
+            }
+            if snap.batteryTempC == nil, let tb = readSMCFloat(conn, "TB0T"), tb > 10 && tb < 80 {
+                snap.batteryTempC = tb
+            }
+            if smcHasFans != false {
+                if let fanCount = readSMCUInt8(conn, "FNum") {
+                    smcHasFans = fanCount > 0
+                    if fanCount > 0 && fanCount <= 4 {
+                        for i in 0..<Int(fanCount) {
+                            let actual = readSMCFanRPM(conn, "F\(i)Ac") ?? 0
+                            let minR = readSMCFanRPM(conn, "F\(i)Mn") ?? 0
+                            let maxR = readSMCFanRPM(conn, "F\(i)Mx") ?? 6000
+                            snap.fans.append(
+                                FanReading(
+                                    name: fanCount == 1 ? "Fan" : "Fan \(i + 1)",
+                                    rpm: actual,
+                                    minRPM: minR,
+                                    maxRPM: max(maxR, 1000)
+                                ))
+                        }
                     }
+                } else {
+                    smcHasFans = false
                 }
             }
         }
@@ -1758,65 +1861,95 @@ private final class TelemetryWorker: @unchecked Sendable {
         s.utf8.reduce(0) { ($0 << 8) | UInt32($1) }
     }
 
-    private static func readSMCKey(_ conn: io_connect_t, _ key: String) -> (type: String, bytes: [UInt8])? {
-        var inp = [UInt8](repeating: 0, count: 80)
-        var out = [UInt8](repeating: 0, count: 80)
-        var k = fourCC(key)
-        _ = withUnsafeBytes(of: &k) { memcpy(&inp[0], $0.baseAddress!, 4) }
-        inp[42] = 9  // kSMCGetKeyInfo
-        var outSize = 80
-        guard IOConnectCallStructMethod(conn, 2, &inp, 80, &out, &outSize) == KERN_SUCCESS,
-            out[40] == 0
-        else { return nil }
-        let dataSize = out.withUnsafeBytes { $0.load(fromByteOffset: 28, as: UInt32.self) }
-        let dataType = out.withUnsafeBytes { $0.load(fromByteOffset: 32, as: UInt32.self) }
-        guard dataSize > 0 && dataSize <= 32 else { return nil }
-        var ds = dataSize
-        _ = withUnsafeBytes(of: &ds) { memcpy(&inp[28], $0.baseAddress!, 4) }
-        inp[42] = 5  // kSMCReadKey
-        var out2 = [UInt8](repeating: 0, count: 80)
-        outSize = 80
-        guard IOConnectCallStructMethod(conn, 2, &inp, 80, &out2, &outSize) == KERN_SUCCESS,
-            out2[40] == 0
-        else { return nil }
-        let dtStr = String(
-            bytes: [
-                UInt8((dataType >> 24) & 0xff),
-                UInt8((dataType >> 16) & 0xff),
-                UInt8((dataType >> 8) & 0xff),
-                UInt8(dataType & 0xff),
-            ],
-            encoding: .ascii
-        ) ?? "?"
-        return (dtStr, Array(out2[48..<(48 + Int(dataSize))]))
+    private struct SMCBuffer80 {
+        var b0: UInt64 = 0; var b1: UInt64 = 0; var b2: UInt64 = 0; var b3: UInt64 = 0; var b4: UInt64 = 0
+        var b5: UInt64 = 0; var b6: UInt64 = 0; var b7: UInt64 = 0; var b8: UInt64 = 0; var b9: UInt64 = 0
     }
 
-    private static func readSMCFloat(_ conn: io_connect_t, _ key: String) -> Double? {
+    private func readSMCKey(
+        _ conn: io_connect_t, _ key: String
+    ) -> (dataType: UInt32, dataSize: Int, b0: UInt8, b1: UInt8, b2: UInt8, b3: UInt8)? {
+        let keyCode = Self.fourCC(key)
+        var inp = SMCBuffer80()
+        var out = SMCBuffer80()
+
+        var dataSize: UInt32
+        var dataType: UInt32
+        if let cached = smcKeyInfoCache[keyCode] {
+            dataSize = cached.dataSize
+            dataType = cached.dataType
+        } else {
+            withUnsafeMutableBytes(of: &inp) { raw in
+                raw.storeBytes(of: keyCode, toByteOffset: 0, as: UInt32.self)
+                raw[42] = 9  // kSMCGetKeyInfo
+            }
+            var outSize = 80
+            let kr = withUnsafeBytes(of: &inp) { inPtr in
+                withUnsafeMutableBytes(of: &out) { outPtr in
+                    IOConnectCallStructMethod(conn, 2, inPtr.baseAddress!, 80, outPtr.baseAddress!, &outSize)
+                }
+            }
+            guard kr == KERN_SUCCESS else { return nil }
+            let status: UInt8 = withUnsafeBytes(of: &out) { $0[40] }
+            guard status == 0 else { return nil }
+            dataSize = withUnsafeBytes(of: &out) { $0.load(fromByteOffset: 28, as: UInt32.self) }
+            dataType = withUnsafeBytes(of: &out) { $0.load(fromByteOffset: 32, as: UInt32.self) }
+            guard dataSize > 0 && dataSize <= 32 else { return nil }
+            smcKeyInfoCache[keyCode] = (dataSize, dataType)
+        }
+
+        inp = SMCBuffer80()
+        out = SMCBuffer80()
+        withUnsafeMutableBytes(of: &inp) { raw in
+            raw.storeBytes(of: keyCode, toByteOffset: 0, as: UInt32.self)
+            raw.storeBytes(of: dataSize, toByteOffset: 28, as: UInt32.self)
+            raw[42] = 5  // kSMCReadKey
+        }
+        var outSize = 80
+        let kr2 = withUnsafeBytes(of: &inp) { inPtr in
+            withUnsafeMutableBytes(of: &out) { outPtr in
+                IOConnectCallStructMethod(conn, 2, inPtr.baseAddress!, 80, outPtr.baseAddress!, &outSize)
+            }
+        }
+        guard kr2 == KERN_SUCCESS else { return nil }
+        return withUnsafeBytes(of: &out) { raw in
+            guard raw[40] == 0 else { return nil }
+            return (dataType, Int(dataSize), raw[48], raw[49], raw[50], raw[51])
+        }
+    }
+
+    private static let smcTypeFlt = fourCC("flt ")
+    private static let smcTypeSp78 = fourCC("sp78")
+    private static let smcTypeFpe2 = fourCC("fpe2")
+
+    private func readSMCFloat(_ conn: io_connect_t, _ key: String) -> Double? {
         guard let r = readSMCKey(conn, key) else { return nil }
-        if r.type == "flt " && r.bytes.count == 4 {
-            let f = r.bytes.withUnsafeBytes { $0.load(as: Float.self) }
+        if r.dataType == Self.smcTypeFlt && r.dataSize == 4 {
+            let bits = UInt32(r.b0) | (UInt32(r.b1) << 8) | (UInt32(r.b2) << 16) | (UInt32(r.b3) << 24)
+            let f = Float(bitPattern: bits)
             return f.isFinite ? Double(f) : nil
         }
-        if r.type == "sp78" && r.bytes.count == 2 {
-            let raw = Int16(bitPattern: (UInt16(r.bytes[0]) << 8) | UInt16(r.bytes[1]))
+        if r.dataType == Self.smcTypeSp78 && r.dataSize == 2 {
+            let raw = Int16(bitPattern: (UInt16(r.b0) << 8) | UInt16(r.b1))
             return Double(raw) / 256.0
         }
         return nil
     }
 
-    private static func readSMCUInt8(_ conn: io_connect_t, _ key: String) -> UInt8? {
-        guard let r = readSMCKey(conn, key), !r.bytes.isEmpty else { return nil }
-        return r.bytes[0]
+    private func readSMCUInt8(_ conn: io_connect_t, _ key: String) -> UInt8? {
+        guard let r = readSMCKey(conn, key), r.dataSize >= 1 else { return nil }
+        return r.b0
     }
 
-    private static func readSMCFanRPM(_ conn: io_connect_t, _ key: String) -> Int? {
+    private func readSMCFanRPM(_ conn: io_connect_t, _ key: String) -> Int? {
         guard let r = readSMCKey(conn, key) else { return nil }
-        if r.type == "flt " && r.bytes.count == 4 {
-            let f = r.bytes.withUnsafeBytes { $0.load(as: Float.self) }
+        if r.dataType == Self.smcTypeFlt && r.dataSize == 4 {
+            let bits = UInt32(r.b0) | (UInt32(r.b1) << 8) | (UInt32(r.b2) << 16) | (UInt32(r.b3) << 24)
+            let f = Float(bitPattern: bits)
             return f.isFinite ? max(0, Int(f.rounded())) : nil
         }
-        if r.type == "fpe2" && r.bytes.count == 2 {
-            return Int((UInt16(r.bytes[0]) << 8 | UInt16(r.bytes[1])) >> 2)
+        if r.dataType == Self.smcTypeFpe2 && r.dataSize == 2 {
+            return Int((UInt16(r.b0) << 8 | UInt16(r.b1)) >> 2)
         }
         return nil
     }
@@ -1875,10 +2008,10 @@ private final class TelemetryWorker: @unchecked Sendable {
     // MARK: - Network (`getifaddrs` Per-Interface Wrapping Deltas + Cached `CoreWLAN`)
 
     private func readNetwork(
-        includeWiFi: Bool, isLiveTick: Bool, attachHistories: Bool
+        includeWiFi: Bool, isLiveTick: Bool, attachHistories: Bool, includeOnlineData: Bool = false
     ) -> NetworkSnapshot {
         var snap = NetworkSnapshot()
-        if attachHistories {
+        if attachHistories && includeOnlineData {
             let (pubIP, pingMs) = auxLock.withLock { (_cachedPublicIP, _cachedPingMs) }
             snap.publicIP = pubIP
             snap.pingMs = pingMs
@@ -1905,8 +2038,9 @@ private final class TelemetryWorker: @unchecked Sendable {
             if isUp && !isLoopback, let addr = ifa.ifa_addr {
                 let family = addr.pointee.sa_family
                 if family == UInt8(AF_LINK) || (attachHistories && family == UInt8(AF_INET) && activeIP == "Offline") {
-                    let name = String(cString: ifa.ifa_name)
-                    if name.hasPrefix("en") {
+                    // Check C prefix "en" BEFORE allocating a Swift String (skips awdl0/utun*/llw0/bridge* zero-alloc).
+                    if let cName = ifa.ifa_name, cName[0] == 0x65, cName[1] == 0x6E {
+                        let name = String(cString: cName)
                         if family == UInt8(AF_LINK), let dataPtr = ifa.ifa_data {
                             let data = dataPtr.assumingMemoryBound(to: if_data.self).pointee
                             currentByIface[name] = (data.ifi_ibytes, data.ifi_obytes)
@@ -2109,13 +2243,21 @@ private final class TelemetryWorker: @unchecked Sendable {
         var nextWrite: [pid_t: UInt64] = [:]
         nextCPU.reserveCapacity(actualCount)
 
-        var samples: [(sample: ProcessSample, cumulativeDisk: UInt64)] = []
-        samples.reserveCapacity(actualCount)
+        struct RawProc {
+            var pid: pid_t
+            var cpuPercent: Double
+            var memoryBytes: UInt64
+            var diskReadPerSec: Double
+            var diskWritePerSec: Double
+            var cumulativeDisk: UInt64
+        }
+
+        var rawSamples: [RawProc] = []
+        rawSamples.reserveCapacity(actualCount)
 
         var taskInfo = proc_taskinfo()
         let infoSize = Int32(MemoryLayout<proc_taskinfo>.stride)
         var rusage = rusage_info_v4()
-        var nameBuf = [CChar](repeating: 0, count: 64)
 
         for i in 0..<actualCount {
             let pid = pids[i]
@@ -2160,7 +2302,25 @@ private final class TelemetryWorker: @unchecked Sendable {
             if cpuPct < 0.01 && mem < 8 * 1024 * 1024 && (diskR + diskW) < 1 && cumulativeDisk < 1_048_576 {
                 continue
             }
+            rawSamples.append(
+                RawProc(
+                    pid: pid,
+                    cpuPercent: cpuPct,
+                    memoryBytes: mem,
+                    diskReadPerSec: diskR,
+                    diskWritePerSec: diskW,
+                    cumulativeDisk: cumulativeDisk))
+        }
 
+        prevProc = (nextCPU, nextRead, nextWrite, now)
+        if pidNameCache.count > 256 {
+            pidNameCache.removeAll(keepingCapacity: true)
+        }
+
+        // Resolve `proc_name` ONLY for the ~10-20 PIDs that make the final Top-K lists (>90% fewer syscalls/Strings).
+        var nameBuf = [CChar](repeating: 0, count: 64)
+        func resolveName(_ pid: pid_t) -> String {
+            if let cached = pidNameCache[pid] { return cached }
             nameBuf[0] = 0
             let nameLen = proc_name(pid, &nameBuf, UInt32(nameBuf.count))
             let name: String
@@ -2170,46 +2330,56 @@ private final class TelemetryWorker: @unchecked Sendable {
             } else {
                 name = "pid \(pid)"
             }
-            let sample = ProcessSample(
-                pid: pid, name: name, cpuPercent: cpuPct, memoryBytes: mem,
-                diskReadPerSec: diskR, diskWritePerSec: diskW)
-            samples.append((sample, cumulativeDisk))
+            pidNameCache[pid] = name
+            return name
         }
 
-        prevProc = (nextCPU, nextRead, nextWrite, now)
+        func toSample(_ r: RawProc) -> ProcessSample {
+            ProcessSample(
+                pid: r.pid,
+                name: resolveName(r.pid),
+                cpuPercent: r.cpuPercent,
+                memoryBytes: r.memoryBytes,
+                diskReadPerSec: r.diskReadPerSec,
+                diskWritePerSec: r.diskWritePerSec)
+        }
 
         // Constant top-7 lists (no aggressive threshold drops) so flyout height stays rock-steady.
-        let topCPU = Array(
-            samples.sorted { lhs, rhs in
-                if abs(lhs.sample.cpuPercent - rhs.sample.cpuPercent) > 0.05 {
-                    return lhs.sample.cpuPercent > rhs.sample.cpuPercent
+        let topCPU = rawSamples
+            .sorted { lhs, rhs in
+                if abs(lhs.cpuPercent - rhs.cpuPercent) > 0.05 {
+                    return lhs.cpuPercent > rhs.cpuPercent
                 }
-                return lhs.sample.memoryBytes > rhs.sample.memoryBytes
+                return lhs.memoryBytes > rhs.memoryBytes
             }
             .prefix(7)
-            .map(\.sample)
-        )
-        let topMem = Array(
-            samples.sorted { $0.sample.memoryBytes > $1.sample.memoryBytes }
-                .prefix(7)
-                .map(\.sample)
-        )
-        let topDisk = Array(
-            samples.sorted { lhs, rhs in
-                let lRate = lhs.sample.diskReadPerSec + lhs.sample.diskWritePerSec
-                let rRate = rhs.sample.diskReadPerSec + rhs.sample.diskWritePerSec
-                if abs(lRate - rRate) > 1.0 {
-                    return lRate > rRate
+            .map(toSample)
+
+        let topMem = rawSamples
+            .sorted { $0.memoryBytes > $1.memoryBytes }
+            .prefix(7)
+            .map(toSample)
+
+        let topDisk: [ProcessSample]
+        if includeDisk {
+            topDisk = rawSamples
+                .sorted { lhs, rhs in
+                    let lRate = lhs.diskReadPerSec + lhs.diskWritePerSec
+                    let rRate = rhs.diskReadPerSec + rhs.diskWritePerSec
+                    if abs(lRate - rRate) > 1.0 {
+                        return lRate > rRate
+                    }
+                    if lhs.cumulativeDisk != rhs.cumulativeDisk {
+                        return lhs.cumulativeDisk > rhs.cumulativeDisk
+                    }
+                    return lhs.memoryBytes > rhs.memoryBytes
                 }
-                if lhs.cumulativeDisk != rhs.cumulativeDisk {
-                    return lhs.cumulativeDisk > rhs.cumulativeDisk
-                }
-                return lhs.sample.memoryBytes > rhs.sample.memoryBytes
-            }
-            .prefix(6)
-            .map(\.sample)
-        )
-        return (topCPU, topMem, topDisk)
+                .prefix(6)
+                .map(toSample)
+        } else {
+            topDisk = []
+        }
+        return (Array(topCPU), Array(topMem), topDisk)
     }
 }
 

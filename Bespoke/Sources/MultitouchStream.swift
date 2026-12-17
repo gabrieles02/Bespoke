@@ -87,9 +87,12 @@ final class MultitouchStream: @unchecked Sendable {
     typealias Handler = @Sendable (TouchFrame) -> Void
 
     private let lock = UnfairLock()
+    private let lifecycleLock = UnfairLock()
+    private let keyboardLock = UnfairLock()
     private var entries: [(id: String, handler: Handler)] = []
     private var activeDevices: [AnyObject] = []
     private var running = false
+    private var paused = false
     private var lastFrameWasEmpty = true
     private var lastKeyboardActivityTime: CFAbsoluteTime = 0
 
@@ -102,7 +105,7 @@ final class MultitouchStream: @unchecked Sendable {
             } else {
                 entries.append((id, handler))
             }
-            return !running && !entries.isEmpty
+            return !running && !paused && !entries.isEmpty
         }
         if shouldStart { startDevices() }
     }
@@ -117,11 +120,15 @@ final class MultitouchStream: @unchecked Sendable {
 
     /// Pauses trackpad HID streams during display sleep / screen lock without losing registered handlers.
     func pause() {
+        lock.withLock { paused = true }
         stopDevices()
     }
 
     func restartIfActive() {
-        let active: Bool = lock.withLock { !entries.isEmpty }
+        let active: Bool = lock.withLock {
+            paused = false
+            return !entries.isEmpty
+        }
         stopDevices()
         if active { startDevices() }
     }
@@ -129,33 +136,43 @@ final class MultitouchStream: @unchecked Sendable {
     @inline(__always)
     func noteKeyboardActivity() {
         let now = CFAbsoluteTimeGetCurrent()
-        lock.withLock { lastKeyboardActivityTime = now }
+        keyboardLock.withLock { lastKeyboardActivityTime = now }
     }
 
     var secondsSinceLastKeystroke: CFAbsoluteTime {
-        let last = lock.withLock { lastKeyboardActivityTime }
+        let last = keyboardLock.withLock { lastKeyboardActivityTime }
         guard last > 0 else { return .greatestFiniteMagnitude }
         return max(0, CFAbsoluteTimeGetCurrent() - last)
     }
 
     private func startDevices() {
-        stopDevices()
-        guard let list = MTDeviceCreateList()?.takeRetainedValue() as? [AnyObject],
-            !list.isEmpty
-        else { return }
-        lock.withLock {
-            activeDevices = list
-            running = true
-            lastFrameWasEmpty = true
-        }
-        for dev in list {
-            let ptr = Unmanaged.passUnretained(dev).toOpaque()
-            MTRegisterContactFrameCallback(ptr, mtFrameTrampoline)
-            MTDeviceStart(ptr, 0)
+        lifecycleLock.withLock {
+            stopDevicesLocked()
+            let canStart: Bool = lock.withLock { !paused && !entries.isEmpty }
+            guard canStart else { return }
+            guard let list = MTDeviceCreateList()?.takeRetainedValue() as? [AnyObject],
+                !list.isEmpty
+            else { return }
+            lock.withLock {
+                activeDevices = list
+                running = true
+                lastFrameWasEmpty = true
+            }
+            for dev in list {
+                let ptr = Unmanaged.passUnretained(dev).toOpaque()
+                MTRegisterContactFrameCallback(ptr, mtFrameTrampoline)
+                MTDeviceStart(ptr, 0)
+            }
         }
     }
 
     private func stopDevices() {
+        lifecycleLock.withLock {
+            stopDevicesLocked()
+        }
+    }
+
+    private func stopDevicesLocked() {
         let devices: [AnyObject] = lock.withLock {
             let d = activeDevices
             activeDevices = []
@@ -171,7 +188,20 @@ final class MultitouchStream: @unchecked Sendable {
     }
 
     fileprivate func dispatch(rawTouches: UnsafeRawPointer?, count: Int, timestamp: Double) {
-        let isEmpty = (rawTouches == nil || count <= 0)
+        let safeCount = (rawTouches != nil && count > 0) ? min(count, 16) : 0
+        var hasActiveContact = false
+        if let base = rawTouches, safeCount > 0 {
+            for i in 0..<safeCount {
+                let rawState = base.advanced(by: i * mtTouchStride)
+                    .loadUnaligned(fromByteOffset: 20, as: Int32.self)
+                // TouchContact.State.isActive is 1...4 (.starting, .hovering, .making, .touching)
+                if rawState >= 1 && rawState <= 4 {
+                    hasActiveContact = true
+                    break
+                }
+            }
+        }
+        let isEmpty = !hasActiveContact
         let snapshot: [(id: String, handler: Handler)]? = lock.withLock {
             guard !entries.isEmpty else { return nil }
             if isEmpty && lastFrameWasEmpty { return nil }
@@ -181,8 +211,7 @@ final class MultitouchStream: @unchecked Sendable {
         guard let snapshot else { return }
 
         var contacts: [TouchContact] = []
-        if let base = rawTouches, count > 0 {
-            let safeCount = min(count, 16)
+        if let base = rawTouches, safeCount > 0, hasActiveContact {
             contacts.reserveCapacity(safeCount)
             for i in 0..<safeCount {
                 let p = base.advanced(by: i * mtTouchStride)

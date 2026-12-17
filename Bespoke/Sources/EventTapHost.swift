@@ -28,7 +28,11 @@ private func unifiedTapCallback(
 ) -> Unmanaged<CGEvent>? {
     guard let userInfo else { return Unmanaged.passUnretained(event) }
     let router = Unmanaged<UnifiedEventTap>.fromOpaque(userInfo).takeUnretainedValue()
-    return router.handle(type: type, event: event)
+    // Drain any Obj-C objects created on this raw Foundation.Thread (e.g. NSEvent(cgEvent:))
+    // so the event-tap thread never accumulates autoreleased memory over weeks of uptime.
+    return autoreleasepool {
+        router.handle(type: type, event: event)
+    }
 }
 
 /// Single dedicated `.userInteractive` thread + `CFRunLoop` hosting ONE unified `CGEventTap`
@@ -341,9 +345,6 @@ final class UnifiedEventTap: @unchecked Sendable {
             CGEventType.leftMouseDragged.rawValue,
             CGEventType.rightMouseDragged.rawValue,
             CGEventType.otherMouseDragged.rawValue:
-            if type == .mouseMoved, let edge = edgeSliderReg {
-                if edge.handler(type, event) == .swallow { return nil }
-            }
             if let hover = hoverReg {
                 _ = hover.handler(type, event)
             }

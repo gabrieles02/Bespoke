@@ -13,6 +13,7 @@ final class StatsFlyoutPanel {
     private let contentStack = NSStackView()
     private(set) var activeSection: StatsFlyoutSection?
 
+    private var config = StatsConfig()
     private var lastSnapshot = TelemetrySnapshot()
     private var lastAnchorRectInScreen: NSRect = .zero
     private var lastMainPanelFrame: NSRect = .zero
@@ -86,6 +87,14 @@ final class StatsFlyoutPanel {
     }
 
     var isVisible: Bool { panel.isVisible }
+
+    func applyConfig(_ config: StatsConfig) {
+        let changed = self.config != config
+        self.config = config
+        guard changed, panel.isVisible, let section = activeSection else { return }
+        rebuildContent(for: section, snapshot: lastSnapshot)
+        reposition(anchorScreenRect: lastAnchorRectInScreen, mainPanelFrame: lastMainPanelFrame)
+    }
 
     func contains(screenPoint: NSPoint) -> Bool {
         panel.isVisible && panel.frame.insetBy(dx: -10, dy: -4).contains(screenPoint)
@@ -334,11 +343,16 @@ final class StatsFlyoutPanel {
             addEmptyRow("Reading hardware sensors…", in: tempCard)
         } else {
             for r in s.temperatures {
+                let lower = r.name.lowercased()
+                let kind: StatsPalette.ThermalSensorKind =
+                    lower.contains("ssd") || lower.contains("nand")
+                    ? .ssd
+                    : (lower.contains("battery") ? .battery : .cpu)
                 addToCard(
                     StatsRowFactory.makeKeyValueRow(
                         key: r.name,
                         value: String(format: "%.0f°", r.celsius),
-                        valueColor: StatsPalette.tempColor(r.celsius)),
+                        valueColor: StatsPalette.tempColor(r.celsius, kind: kind)),
                     in: tempCard)
             }
         }
@@ -598,11 +612,11 @@ final class StatsFlyoutPanel {
         addToCard(chart, in: bwCard)
         addFull(bwCard)
 
-        // 2. Wi-Fi Signal Strength (0–10 score + 4 signal bars + RSSI/SNR)
+        // 2. Wi-Fi Signal Strength (0–10 continuous red->orange->green scale + 4 signal bars + RSSI/SNR)
         if let rssi = net.wifiRSSI {
             let wifiCard = makeInsetCard()
             let quality = TelemetryMath.wifiQuality(rssi: rssi, noise: net.wifiNoise)
-            let qColor = StatsPalette.wifiColor(quality.grade)
+            let qColor = StatsPalette.wifiScoreColor(quality.scoreOutOf10)
 
             let trailing = NSStackView()
             trailing.orientation = .horizontal
@@ -635,88 +649,92 @@ final class StatsFlyoutPanel {
             addFull(wifiCard)
         }
 
-        // 3. Built-in One-Click Network Speed Test Card
-        let speedCard = makeInsetCard()
-        let speedState = NetworkSpeedTester.shared.state
-        let actionBtn = SubtlePillButton(
-            title: NetworkSpeedTester.shared.isRunning ? "Stop" : "Run",
-            symbolName: NetworkSpeedTester.shared.isRunning ? "stop.fill" : "speedometer",
-            role: .neutral
-        )
-        actionBtn.onClick = { NetworkSpeedTester.shared.startOrCancel() }
-        addToCard(StatsRowFactory.makeCardTitle("Speed Test", trailing: actionBtn), in: speedCard)
+        // 3. Built-in One-Click Network Speed Test Card (only when Online tools are enabled)
+        if config.enableOnlineNetworkTools {
+            let speedCard = makeInsetCard()
+            let speedState = NetworkSpeedTester.shared.state
+            let actionBtn = SubtlePillButton(
+                title: NetworkSpeedTester.shared.isRunning ? "Stop" : "Run",
+                symbolName: NetworkSpeedTester.shared.isRunning ? "stop.fill" : "speedometer",
+                role: .neutral
+            )
+            actionBtn.onClick = { NetworkSpeedTester.shared.startOrCancel() }
+            addToCard(StatsRowFactory.makeCardTitle("Speed Test", trailing: actionBtn), in: speedCard)
 
-        switch speedState {
-        case .idle:
-            break
+            switch speedState {
+            case .idle:
+                break
 
-        case .testingDownload(let progress, let liveMbps):
-            let status = liveMbps > 0
-                ? "Downloading… \(TelemetryFormat.mbps(liveMbps))"
-                : "Testing download…"
-            addToCard(
-                StatsRowFactory.makeKeyValueRow(key: status, value: "\(Int(progress * 100))%"),
-                in: speedCard)
-            let bar = HorizontalMeterBar()
-            bar.heightAnchor.constraint(equalToConstant: 4.5).isActive = true
-            bar.setFraction(progress, color: StatsPalette.blue)
-            addToCard(bar, in: speedCard)
+            case .testingDownload(let progress, let liveMbps):
+                let status = liveMbps > 0
+                    ? "Downloading… \(TelemetryFormat.mbps(liveMbps))"
+                    : "Testing download…"
+                addToCard(
+                    StatsRowFactory.makeKeyValueRow(key: status, value: "\(Int(progress * 100))%"),
+                    in: speedCard)
+                let bar = HorizontalMeterBar()
+                bar.heightAnchor.constraint(equalToConstant: 4.5).isActive = true
+                bar.setFraction(progress, color: StatsPalette.blue)
+                addToCard(bar, in: speedCard)
 
-        case .testingUpload(let downMbps, let progress):
-            addToCard(
-                StatsRowFactory.makeKeyValueRow(
-                    key: "Download", value: TelemetryFormat.mbps(downMbps), dotColor: StatsPalette.blue),
-                in: speedCard)
-            addToCard(
-                StatsRowFactory.makeKeyValueRow(key: "Testing upload…", value: ""),
-                in: speedCard)
-            let bar = HorizontalMeterBar()
-            bar.heightAnchor.constraint(equalToConstant: 4.5).isActive = true
-            bar.setFraction(max(0.25, progress), color: StatsPalette.coral)
-            addToCard(bar, in: speedCard)
+            case .testingUpload(let downMbps, let progress):
+                addToCard(
+                    StatsRowFactory.makeKeyValueRow(
+                        key: "Download", value: TelemetryFormat.mbps(downMbps), dotColor: StatsPalette.blue),
+                    in: speedCard)
+                addToCard(
+                    StatsRowFactory.makeKeyValueRow(key: "Testing upload…", value: ""),
+                    in: speedCard)
+                let bar = HorizontalMeterBar()
+                bar.heightAnchor.constraint(equalToConstant: 4.5).isActive = true
+                bar.setFraction(max(0.25, progress), color: StatsPalette.coral)
+                addToCard(bar, in: speedCard)
 
-        case .completed(let result):
-            let pingTxt = result.pingMs.map { "\($0) ms" } ?? "—"
-            let resRow = NSStackView()
-            resRow.orientation = .horizontal
-            resRow.distribution = .fillEqually
-            resRow.spacing = 6
-            resRow.addArrangedSubview(
-                makeRateMetric(
-                    value: TelemetryFormat.mbps(result.downloadMbps),
-                    label: "Down",
-                    color: StatsPalette.blue,
-                    fontSize: 12))
-            resRow.addArrangedSubview(
-                makeRateMetric(
-                    value: TelemetryFormat.mbps(result.uploadMbps),
-                    label: "Up",
-                    color: StatsPalette.coral,
-                    fontSize: 12))
-            resRow.addArrangedSubview(
-                makeRateMetric(
-                    value: pingTxt,
-                    label: "Ping",
-                    color: StatsPalette.sage,
-                    fontSize: 12))
-            addToCard(resRow, in: speedCard)
+            case .completed(let result):
+                let pingTxt = result.pingMs.map { "\($0) ms" } ?? "—"
+                let resRow = NSStackView()
+                resRow.orientation = .horizontal
+                resRow.distribution = .fillEqually
+                resRow.spacing = 6
+                resRow.addArrangedSubview(
+                    makeRateMetric(
+                        value: TelemetryFormat.mbps(result.downloadMbps),
+                        label: "Down",
+                        color: StatsPalette.blue,
+                        fontSize: 12))
+                resRow.addArrangedSubview(
+                    makeRateMetric(
+                        value: TelemetryFormat.mbps(result.uploadMbps),
+                        label: "Up",
+                        color: StatsPalette.coral,
+                        fontSize: 12))
+                resRow.addArrangedSubview(
+                    makeRateMetric(
+                        value: pingTxt,
+                        label: "Ping",
+                        color: StatsPalette.sage,
+                        fontSize: 12))
+                addToCard(resRow, in: speedCard)
 
-        case .failed(let msg):
-            let errLbl = NSTextField(labelWithString: msg)
-            errLbl.font = .systemFont(ofSize: 10.5)
-            errLbl.textColor = StatsPalette.coral
-            addToCard(errLbl, in: speedCard)
+            case .failed(let msg):
+                let errLbl = NSTextField(labelWithString: msg)
+                errLbl.font = .systemFont(ofSize: 10.5)
+                errLbl.textColor = StatsPalette.coral
+                addToCard(errLbl, in: speedCard)
+            }
+            addFull(speedCard)
         }
-        addFull(speedCard)
 
-        // 4. Click-to-Copy IPs
+        // 4. Click-to-Copy IPs (Public IP shown only when Online tools are enabled)
         let ipCard = makeInsetCard(insets: NSEdgeInsets(top: 5, left: 6, bottom: 5, right: 6))
-        if let pub = net.publicIP {
-            addToCard(CopyableValueRow(title: "Public IP", value: pub), in: ipCard)
-        } else {
-            addToCard(
-                StatsRowFactory.makeKeyValueRow(key: "Public IP", value: "Resolving…", valueColor: StatsInk.muted),
-                in: ipCard)
+        if config.enableOnlineNetworkTools {
+            if let pub = net.publicIP {
+                addToCard(CopyableValueRow(title: "Public IP", value: pub), in: ipCard)
+            } else {
+                addToCard(
+                    StatsRowFactory.makeKeyValueRow(key: "Public IP", value: "Resolving…", valueColor: StatsInk.muted),
+                    in: ipCard)
+            }
         }
         addToCard(CopyableValueRow(title: "Private IP", value: net.ipAddress), in: ipCard)
         addFull(ipCard)

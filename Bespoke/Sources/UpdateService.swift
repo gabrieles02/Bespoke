@@ -135,9 +135,13 @@ final class UpdateService {
         }
     }
 
+    private var isFetching = false
+
     func checkForUpdates(userInitiated: Bool) async {
-        if state == .checking { return }
+        if isFetching || state == .checking { return }
         if case .installing = state { return }
+        isFetching = true
+        defer { isFetching = false }
         lastResultWasUserInitiated = userInitiated
         if userInitiated { state = .checking }
         do {
@@ -194,34 +198,45 @@ final class UpdateService {
         }
 
         state = .installing("Downloading \(release.tagName)…")
+        let fm = FileManager.default
+        var workDir: URL?
+        var helperLaunched = false
         do {
-            let (tempFile, response) = try await URLSession.shared.download(from: zipURL)
+            let cfg = URLSessionConfiguration.ephemeral
+            cfg.timeoutIntervalForRequest = 30
+            let session = URLSession(configuration: cfg)
+            defer { session.finishTasksAndInvalidate() }
+            let (tempFile, response) = try await session.download(from: zipURL)
             guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
                 throw URLError(.badServerResponse)
             }
 
             state = .installing("Installing \(release.tagName)…")
-            let fm = FileManager.default
-            let workDir = fm.temporaryDirectory.appendingPathComponent("bespoke-update-\(UUID().uuidString)")
-            try fm.createDirectory(at: workDir, withIntermediateDirectories: true)
-            let localZip = workDir.appendingPathComponent("update.zip")
+            let dir = fm.temporaryDirectory.appendingPathComponent("bespoke-update-\(UUID().uuidString)")
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+            workDir = dir
+            let localZip = dir.appendingPathComponent("update.zip")
             try fm.moveItem(at: tempFile, to: localZip)
 
-            let extractDir = workDir.appendingPathComponent("extracted")
+            let extractDir = dir.appendingPathComponent("extracted")
             try fm.createDirectory(at: extractDir, withIntermediateDirectories: true)
 
             let unzipOk = await Task.detached(priority: .userInitiated) {
                 let proc = Process()
                 proc.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
                 proc.arguments = ["-x", "-k", localZip.path, extractDir.path]
-                try? proc.run()
-                proc.waitUntilExit()
-                return proc.terminationStatus == 0
+                do {
+                    try proc.run()
+                    proc.waitUntilExit()
+                    return proc.terminationStatus == 0
+                } catch {
+                    return false
+                }
             }.value
 
             let extractedApp = extractDir.appendingPathComponent("Bespoke.app")
             guard unzipOk, fm.fileExists(atPath: extractedApp.path) else {
-                try? fm.removeItem(at: workDir)
+                try? fm.removeItem(at: dir)
                 openDownload(for: release)
                 state = .updateAvailable(release)
                 return
@@ -234,22 +249,27 @@ final class UpdateService {
 
             let script = """
             #!/bin/sh
-            while kill -0 \(pid) 2>/dev/null; do sleep 0.1; done
+            i=0
+            while kill -0 \(pid) 2>/dev/null && [ $i -lt 300 ]; do sleep 0.1; i=$((i + 1)); done
             /usr/bin/xattr -cr "\(extractedApp.path)" 2>/dev/null || true
             rm -rf "\(targetPath)"
             cp -R "\(extractedApp.path)" "\(targetPath)"
-            rm -rf "\(workDir.path)"
+            rm -rf "\(dir.path)"
             open "\(targetPath)"
             """
-            let scriptURL = workDir.appendingPathComponent("apply.sh")
+            let scriptURL = dir.appendingPathComponent("apply.sh")
             try script.write(to: scriptURL, atomically: true, encoding: .utf8)
 
             let helper = Process()
             helper.executableURL = URL(fileURLWithPath: "/bin/sh")
             helper.arguments = [scriptURL.path]
             try helper.run()
+            helperLaunched = true
             NSApp.terminate(nil)
         } catch {
+            if !helperLaunched, let dir = workDir {
+                try? fm.removeItem(at: dir)
+            }
             openDownload(for: release)
             state = .updateAvailable(release)
         }
@@ -270,10 +290,15 @@ final class UpdateService {
 
     private func fetchReleasesFromGitHub() async throws -> [ReleaseNote] {
         var req = URLRequest(url: Self.releasesAPIURL, timeoutInterval: 10)
+        req.cachePolicy = .reloadIgnoringLocalCacheData
         req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         req.setValue("Bespoke/\(currentVersion)", forHTTPHeaderField: "User-Agent")
 
-        let (data, response) = try await URLSession.shared.data(for: req)
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 10
+        let session = URLSession(configuration: cfg)
+        defer { session.finishTasksAndInvalidate() }
+        let (data, response) = try await session.data(for: req)
         guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
             throw URLError(.badServerResponse)
         }
@@ -344,12 +369,15 @@ final class UpdateService {
             - Built-in Changelog powered by GitHub Releases
             - Send Feedback shortcut to open a prefilled GitHub issue
             - Interactive feature guides with animated wireframe previews on every page
+            - Offline-first Stats toggle for live ping, public IP lookup, and speed tests
+            - Per-row "What's New" accent dots after updates
 
             ## Improvements
+            - Component-specific thermal scales (CPU die, SSD NAND, battery), 0-10 Wi-Fi strength scale, Bluetooth battery scale, SSD usage scale, and progressive Memory Pressure ring gradient
+            - Semi-opaque nested Stats cards for readability over bright backgrounds
             - Pill-shaped buttons, dropdowns, modifier chips, and editable time inputs
-            - Static 640x640 settings window layout with larger section labels
-            - Confirmation sheet before resetting Windows gestures
-            - Cleaned up open-source build config with ad-hoc signing by default
+            - Static 640x640 settings window layout with larger section labels and confirmation sheet before resetting Windows gestures
+            - Major battery, CPU, and memory optimizations across telemetry, event taps, multitouch, hover focus, display brightness, and feature guides
             """,
             htmlURL: "https://github.com/\(repoOwner)/\(repoName)/releases/tag/v1.1",
             downloadURL: nil

@@ -1,10 +1,11 @@
+import AppKit
 import Foundation
 
 /// Single Accessibility trust monitor shared by all subsystems.
 ///
 /// Observes `com.apple.accessibility.api` distributed notifications for instant
-/// grant/revocation detection, and only falls back to a coalesced, backing-off poll
-/// while untrusted (zero timers once trusted).
+/// grant/revocation detection, and falls back to a short, sleep-aware coalesced poll
+/// only while untrusted (zero timers once trusted, during sleep, or after 90 s idle).
 @MainActor
 final class AccessibilityMonitor {
     static let shared = AccessibilityMonitor()
@@ -13,7 +14,10 @@ final class AccessibilityMonitor {
     private var observers: [UUID: @MainActor (Bool) -> Void] = [:]
     private var pollTimer: Timer?
     private var pollTicks = 0
+    private var isAsleep = false
+    private var pendingCheckWork: DispatchWorkItem?
     private var apiObserver: NSObjectProtocol?
+    private var sleepObservers: [NSObjectProtocol] = []
 
     private init() {
         isTrusted = Permissions.isAccessibilityTrusted()
@@ -22,10 +26,32 @@ final class AccessibilityMonitor {
             object: nil,
             queue: .main
         ) { [weak self] _ in
-            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(150)) {
-                MainActor.assumeIsolated { _ = self?.checkNow() }
+            MainActor.assumeIsolated {
+                self?.scheduleCoalescedCheck()
             }
         }
+        let ws = NSWorkspace.shared.notificationCenter
+        let onSleep: @Sendable (Notification) -> Void = { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.isAsleep = true
+                self.stopPolling()
+            }
+        }
+        let onWake: @Sendable (Notification) -> Void = { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.isAsleep = false
+                _ = self.checkNow()
+            }
+        }
+        sleepObservers = [
+            ws.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main, using: onSleep),
+            ws.addObserver(forName: NSWorkspace.screensDidSleepNotification, object: nil, queue: .main, using: onSleep),
+            ws.addObserver(forName: NSWorkspace.sessionDidResignActiveNotification, object: nil, queue: .main, using: onSleep),
+            ws.addObserver(forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main, using: onWake),
+            ws.addObserver(forName: NSWorkspace.sessionDidBecomeActiveNotification, object: nil, queue: .main, using: onWake),
+        ]
         updatePolling()
     }
 
@@ -57,15 +83,31 @@ final class AccessibilityMonitor {
         return next
     }
 
+    private func scheduleCoalescedCheck() {
+        pendingCheckWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated {
+                self?.pendingCheckWork = nil
+                _ = self?.checkNow()
+            }
+        }
+        pendingCheckWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(150), execute: work)
+    }
+
+    private func stopPolling() {
+        pollTimer?.invalidate()
+        pollTimer = nil
+        pollTicks = 0
+    }
+
     private func updatePolling() {
-        if !isTrusted && !observers.isEmpty {
+        if !isTrusted && !observers.isEmpty && !isAsleep {
             guard pollTimer == nil else { return }
             pollTicks = 0
             schedulePoll(interval: 1.0, tolerance: 0.25)
         } else {
-            pollTimer?.invalidate()
-            pollTimer = nil
-            pollTicks = 0
+            stopPolling()
         }
     }
 
@@ -76,9 +118,12 @@ final class AccessibilityMonitor {
                 guard let self else { return }
                 self.pollTicks += 1
                 if self.checkNow() { return }
-                // Back off from 1 s → 5 s after 30 s untrusted to save idle battery.
+                // Back off from 1 s → 5 s after 30 s, then stop polling after 90 s untrusted
+                // (distributed notifications, Settings window focus, and wake still detect grants).
                 if self.pollTicks == 30 && interval < 5.0 {
-                    self.schedulePoll(interval: 5.0, tolerance: 1.0)
+                    self.schedulePoll(interval: 5.0, tolerance: 1.5)
+                } else if self.pollTicks >= 42 {
+                    self.stopPolling()
                 }
             }
         }

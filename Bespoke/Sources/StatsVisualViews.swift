@@ -109,36 +109,37 @@ enum StatsInk {
         dark: NSColor.white.withAlphaComponent(0.68),
         light: NSColor.black.withAlphaComponent(0.58))
 
-    /// Airy translucent glass cards matching Bespoke Settings' exact glass DNA (lets behind-window blur shine through!).
+    /// Balanced semi-opaque nested cards so text, charts, and rings stay crisp over bright
+    /// wallpapers/pages without feeling heavy, while the outer `NSGlassEffectView` stays translucent.
     static let cardFill = dynamic(
-        dark: NSColor.white.withAlphaComponent(0.055),
-        light: NSColor.white.withAlphaComponent(0.32))
+        dark: NSColor(srgbRed: 0.15, green: 0.15, blue: 0.16, alpha: 0.55),
+        light: NSColor(srgbRed: 0.98, green: 0.98, blue: 0.99, alpha: 0.65))
 
     static let cardHoverFill = dynamic(
-        dark: NSColor.white.withAlphaComponent(0.11),
-        light: NSColor.white.withAlphaComponent(0.50))
+        dark: NSColor(srgbRed: 0.20, green: 0.20, blue: 0.22, alpha: 0.65),
+        light: NSColor(srgbRed: 1.00, green: 1.00, blue: 1.00, alpha: 0.76))
 
     static let cardBorder = dynamic(
-        dark: NSColor.white.withAlphaComponent(0.12),
-        light: NSColor.black.withAlphaComponent(0.10))
+        dark: NSColor.white.withAlphaComponent(0.14),
+        light: NSColor.black.withAlphaComponent(0.11))
 
     static let cardHoverBorder = dynamic(
-        dark: NSColor.white.withAlphaComponent(0.24),
-        light: NSColor.black.withAlphaComponent(0.20))
+        dark: NSColor.white.withAlphaComponent(0.26),
+        light: NSColor.black.withAlphaComponent(0.22))
 
-    /// Subtle recessed chart & pill wells (keeps behind-window translucency alive).
+    /// Recessed chart & pill wells layered over the semi-opaque card surface.
     static let wellFill = dynamic(
-        dark: NSColor.black.withAlphaComponent(0.16),
-        light: NSColor.black.withAlphaComponent(0.05))
+        dark: NSColor.black.withAlphaComponent(0.20),
+        light: NSColor.black.withAlphaComponent(0.06))
 
     static let wellBorder = dynamic(
-        dark: NSColor.white.withAlphaComponent(0.11),
+        dark: NSColor.white.withAlphaComponent(0.12),
         light: NSColor.black.withAlphaComponent(0.09))
 
-    /// Subtle circular ring lens backing + track.
+    /// Circular ring lens backing + track.
     static let ringInterior = dynamic(
-        dark: NSColor.black.withAlphaComponent(0.12),
-        light: NSColor.white.withAlphaComponent(0.28))
+        dark: NSColor.black.withAlphaComponent(0.18),
+        light: NSColor.white.withAlphaComponent(0.38))
 
     static let ringTrack = dynamic(
         dark: NSColor.white.withAlphaComponent(0.18),
@@ -192,26 +193,117 @@ enum StatsPalette {
         dark: NSColor.white.withAlphaComponent(0.55),
         light: NSColor.black.withAlphaComponent(0.45))
 
-    static func tempColor(_ celsius: Double?) -> NSColor {
+    enum ThermalSensorKind {
+        case cpu
+        case ssd
+        case battery
+    }
+
+    private struct RGBStop {
+        var t: Double
+        var r: CGFloat
+        var g: CGFloat
+        var b: CGFloat
+    }
+
+    private static func interpolate(_ value: Double, stops: [RGBStop]) -> NSColor {
+        guard let first = stops.first, let last = stops.last else { return blue }
+        let clamped = max(first.t, min(last.t, value))
+        for i in 0..<(stops.count - 1) {
+            let a = stops[i]
+            let b = stops[i + 1]
+            if clamped <= b.t {
+                let span = max(0.0001, b.t - a.t)
+                let f = CGFloat((clamped - a.t) / span)
+                let r = a.r + (b.r - a.r) * f
+                let g = a.g + (b.g - a.g) * f
+                let bl = a.b + (b.b - a.b) * f
+                return NSColor(srgbRed: r, green: g, blue: bl, alpha: 1.0)
+            }
+        }
+        return NSColor(srgbRed: last.r, green: last.g, blue: last.b, alpha: 1.0)
+    }
+
+    /// Component-aware Apple Silicon thermal gradient:
+    /// cool ice blue -> cyan -> green -> amber -> orange -> hot red.
+    static func tempColor(_ celsius: Double?, kind: ThermalSensorKind = .cpu) -> NSColor {
         guard let c = celsius else { return StatsInk.secondary }
-        if c >= 85 { return coral }
-        if c >= 68 { return amber }
-        if c >= 48 { return blue }
-        return teal
+        // Normalized 0 (cool idle) ... 1 (hot / throttling threshold) per hardware envelope:
+        // - Apple Silicon CPU die: ~28 °C cool idle -> ~95 °C thermal throttle
+        // - NVMe SSD NAND:         ~26 °C cool idle -> ~70 °C NAND max spec
+        // - Li-ion Battery:        ~22 °C cool idle -> ~45 °C macOS charge-pause threshold
+        let norm: Double = switch kind {
+        case .cpu:     (c - 28.0) / (95.0 - 28.0)
+        case .ssd:     (c - 26.0) / (70.0 - 26.0)
+        case .battery: (c - 22.0) / (45.0 - 22.0)
+        }
+        return interpolate(norm, stops: [
+            RGBStop(t: 0.00, r: 0.12, g: 0.56, b: 1.00), // Cool Blue
+            RGBStop(t: 0.22, r: 0.00, g: 0.78, b: 0.92), // Cyan-Teal
+            RGBStop(t: 0.45, r: 0.26, g: 0.84, b: 0.48), // Balanced Green
+            RGBStop(t: 0.65, r: 1.00, g: 0.76, b: 0.08), // Warm Amber
+            RGBStop(t: 0.82, r: 1.00, g: 0.44, b: 0.12), // Hot Orange
+            RGBStop(t: 1.00, r: 1.00, g: 0.20, b: 0.26), // Critical Red
+        ])
+    }
+
+    /// Progressive gradient color along the Memory Pressure ring (`0.0` blue -> `1.0` hot red).
+    static func pressureGradientColor(at fraction: Double) -> NSColor {
+        interpolate(fraction, stops: [
+            RGBStop(t: 0.00, r: 0.12, g: 0.56, b: 1.00), // Cool Blue
+            RGBStop(t: 0.32, r: 0.08, g: 0.74, b: 0.90), // Teal-Blue
+            RGBStop(t: 0.55, r: 1.00, g: 0.75, b: 0.08), // Amber
+            RGBStop(t: 0.76, r: 1.00, g: 0.42, b: 0.12), // Orange
+            RGBStop(t: 0.95, r: 1.00, g: 0.19, b: 0.26), // Red
+        ])
     }
 
     static func pressureColor(_ percent: Double) -> NSColor {
-        if percent >= 78 { return coral }
-        if percent >= 55 { return amber }
-        return blue
+        pressureGradientColor(at: percent / 100.0)
+    }
+
+    /// Continuous 0..10 Wi-Fi signal scale: 0 = red, 2 = nearly red, 5 = orange, 7 = green-leaning, 10 = green.
+    static func wifiScoreColor(_ scoreOutOf10: Int) -> NSColor {
+        let t = Double(max(0, min(10, scoreOutOf10))) / 10.0
+        return interpolate(t, stops: [
+            RGBStop(t: 0.0, r: 1.00, g: 0.20, b: 0.22), // 0/10 Red
+            RGBStop(t: 0.2, r: 1.00, g: 0.30, b: 0.18), // 2/10 Almost red
+            RGBStop(t: 0.5, r: 1.00, g: 0.58, b: 0.04), // 5/10 Orange
+            RGBStop(t: 0.7, r: 0.46, g: 0.82, b: 0.24), // 7/10 Closer to green
+            RGBStop(t: 1.0, r: 0.13, g: 0.86, b: 0.37), // 10/10 Full green
+        ])
+    }
+
+    /// Continuous 0..100% battery charge scale: 0% red -> 50% orange -> 100% green.
+    static func batteryLevelColor(_ percent: Int) -> NSColor {
+        let t = Double(max(0, min(100, percent))) / 100.0
+        return interpolate(t, stops: [
+            RGBStop(t: 0.00, r: 1.00, g: 0.21, b: 0.24), // 0% Red
+            RGBStop(t: 0.20, r: 1.00, g: 0.34, b: 0.18), // 20% Red-orange
+            RGBStop(t: 0.48, r: 1.00, g: 0.62, b: 0.06), // 50% Orange
+            RGBStop(t: 0.75, r: 0.42, g: 0.84, b: 0.28), // 75% Yellow-green
+            RGBStop(t: 1.00, r: 0.13, g: 0.86, b: 0.37), // 100% Green
+        ])
+    }
+
+    /// Continuous SSD storage usage scale: blue when plenty of free space -> amber/orange -> red as full.
+    static func storageUsedColor(_ usedPercent: Double) -> NSColor {
+        let t = max(0.0, min(100.0, usedPercent)) / 100.0
+        return interpolate(t, stops: [
+            RGBStop(t: 0.00, r: 0.12, g: 0.56, b: 1.00), // Plenty free -> Blue
+            RGBStop(t: 0.52, r: 0.14, g: 0.60, b: 0.98), // Comfortable -> Blue
+            RGBStop(t: 0.72, r: 1.00, g: 0.72, b: 0.08), // Getting full -> Amber
+            RGBStop(t: 0.84, r: 1.00, g: 0.42, b: 0.12), // Tight -> Orange
+            RGBStop(t: 0.94, r: 1.00, g: 0.20, b: 0.26), // Nearly full -> Red
+        ])
     }
 
     static func wifiColor(_ grade: WiFiQuality.Grade) -> NSColor {
         switch grade {
-        case .excellent: sage
-        case .good: blue
-        case .fair: amber
-        case .weak: coral
+        case .excellent: wifiScoreColor(10)
+        case .good: wifiScoreColor(7)
+        case .fair: wifiScoreColor(5)
+        case .weak: wifiScoreColor(2)
         }
     }
 }
@@ -263,6 +355,7 @@ final class CircularRingGauge: NSView {
     private let gaugeSize: Size
     private var progress: Double = 0
     private var segments: [(fraction: Double, color: NSColor)] = []
+    private var gradientColorProvider: ((Double) -> NSColor)?
     private var accentColor: NSColor
     private var valueText: String = "—"
     private var subtitleText: String
@@ -288,11 +381,16 @@ final class CircularRingGauge: NSView {
         progress: Double,
         valueText: String,
         subtitle: String? = nil,
-        color: NSColor? = nil
+        color: NSColor? = nil,
+        gradient: ((Double) -> NSColor)? = nil
     ) {
         let clamped = max(0, min(1, progress))
         var changed = !segments.isEmpty
         segments = []
+        let hadGradient = gradientColorProvider != nil
+        let wantsGradient = gradient != nil
+        gradientColorProvider = gradient
+        if hadGradient != wantsGradient { changed = true }
         if abs(self.progress - clamped) > 0.002 { self.progress = clamped; changed = true }
         if self.valueText != valueText { self.valueText = valueText; changed = true }
         if let subtitle, self.subtitleText != subtitle { self.subtitleText = subtitle; changed = true }
@@ -366,14 +464,30 @@ final class CircularRingGauge: NSView {
             }
         } else if progress > 0.005 {
             let startAngle = CGFloat.pi * 0.5
-            let endAngle = startAngle - CGFloat(progress) * CGFloat.pi * 2
-            ctx.setStrokeColor(accentColor.cgColor)
+            let totalSweep = CGFloat(progress) * CGFloat.pi * 2
             ctx.setLineWidth(lw)
-            ctx.setLineCap(.round)
-            ctx.addArc(
-                center: center, radius: radius,
-                startAngle: startAngle, endAngle: endAngle, clockwise: true)
-            ctx.strokePath()
+            if let gradientColorProvider {
+                // Draw smooth progressive angular gradient from 12 o'clock clockwise around the filled arc
+                let slices = max(12, Int(ceil(progress * 72.0)))
+                let step = totalSweep / CGFloat(slices)
+                for i in 0..<slices {
+                    let frac = (Double(i) + 0.5) / Double(slices) * progress
+                    let a0 = startAngle - CGFloat(i) * step
+                    let a1 = startAngle - CGFloat(i + 1) * step - (i + 1 < slices ? 0.015 : 0)
+                    ctx.setStrokeColor(gradientColorProvider(frac).cgColor)
+                    ctx.setLineCap((i == 0 || i == slices - 1) ? .round : .butt)
+                    ctx.addArc(center: center, radius: radius, startAngle: a0, endAngle: a1, clockwise: true)
+                    ctx.strokePath()
+                }
+            } else {
+                let endAngle = startAngle - totalSweep
+                ctx.setStrokeColor(accentColor.cgColor)
+                ctx.setLineCap(.round)
+                ctx.addArc(
+                    center: center, radius: radius,
+                    startAngle: startAngle, endAngle: endAngle, clockwise: true)
+                ctx.strokePath()
+            }
         }
 
         // Exact optical centering using CoreText glyph path bounds (eliminates descender shift!)

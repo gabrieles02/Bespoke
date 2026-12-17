@@ -101,19 +101,22 @@ private final class HoverWorker: @unchecked Sendable {
     private var _latestPoint = CGPoint.zero
     private var _probeScheduled = false
     private var _hasPending = false
+    private var _nextAllowedProbeTime: CFAbsoluteTime = 0
 
     private var lastPoint = CGPoint.zero
-    private var lastProbeTime: CFAbsoluteTime = 0
     private var pendingRaise: DispatchWorkItem?
     private var pendingTarget: Target?
 
-    /// Short-lived cache of the currently focused window so moving around inside the
-    /// active window (the common case) skips expensive cross-process AX IPC.
+    /// Cached focused window (invalidated immediately on app-activation & Space-change).
     private var cachedFocused: Target?
     private var cachedFocusedTime: CFAbsoluteTime = 0
+    /// Caches the most recent desktop / contained-background window so moving inside it skips 28 Hz AX IPC.
+    private var lastSkippedWindowID: CGWindowID = 0
+    private var lastSkippedWindowTime: CFAbsoluteTime = 0
 
     private static let minProbeInterval: CFAbsoluteTime = 0.035  // ~28 Hz max
-    private static let focusedCacheTTL: CFAbsoluteTime = 1.5
+    private static let focusedCacheTTL: CFAbsoluteTime = 12.0
+    private static let skippedWindowTTL: CFAbsoluteTime = 1.5
     private static let popUpMenuLevel = Int(CGWindowLevelForKey(.popUpMenuWindow))
     private static let chromeOwners: Set<String> = [
         "Dock", "Window Server", "WindowManager", "Control Center", "Control Centre",
@@ -146,6 +149,8 @@ private final class HoverWorker: @unchecked Sendable {
         queue.async { [self] in
             cachedFocused = nil
             cachedFocusedTime = 0
+            lastSkippedWindowID = 0
+            lastSkippedWindowTime = 0
         }
     }
 
@@ -153,36 +158,43 @@ private final class HoverWorker: @unchecked Sendable {
         queue.async { [self] in
             cachedFocused = nil
             cachedFocusedTime = 0
+            lastSkippedWindowID = 0
+            lastSkippedWindowTime = 0
             cancelPendingLocked()
         }
     }
 
     /// Zero-dispatch fast-path on the 120–1000 Hz `UnifiedEventTap` thread:
-    /// stores the latest cursor coordinate under `stateLock` and only wakes `queue`
-    /// when no probe is already in flight (<= 28 Hz max instead of 1000 Hz).
+    /// stores the latest cursor coordinate under `stateLock` and schedules at most one
+    /// direct `queue.async` / `queue.asyncAfter` (no double-dispatching) at <= 28 Hz.
     func noteCursor(at point: CGPoint) {
-        let shouldDispatch: Bool = stateLock.withLock {
-            guard _enabled else { return false }
+        let now = CFAbsoluteTimeGetCurrent()
+        let delay: CFAbsoluteTime? = stateLock.withLock {
+            guard _enabled else { return nil }
             _latestPoint = point
-            if _probeScheduled { return false }
+            if _probeScheduled { return nil }
             _probeScheduled = true
-            return true
+            return max(0, _nextAllowedProbeTime - now)
         }
-        guard shouldDispatch else { return }
-        queue.async { [self] in
-            let now = CFAbsoluteTimeGetCurrent()
-            let remaining = Self.minProbeInterval - (now - lastProbeTime)
-            if remaining <= 0 {
-                stateLock.withLock { _probeScheduled = false }
-                probeLocked()
-            } else {
-                queue.asyncAfter(deadline: .now() + remaining) { [weak self] in
-                    guard let self else { return }
-                    self.stateLock.withLock { self._probeScheduled = false }
-                    self.probeLocked()
-                }
+        guard let delay else { return }
+        if delay <= 0.001 {
+            queue.async { [self] in
+                self.runScheduledProbe()
+            }
+        } else {
+            queue.asyncAfter(deadline: .now() + delay) { [weak self] in
+                self?.runScheduledProbe()
             }
         }
+    }
+
+    private func runScheduledProbe() {
+        let nextTime = CFAbsoluteTimeGetCurrent() + Self.minProbeInterval
+        stateLock.withLock {
+            _probeScheduled = false
+            _nextAllowedProbeTime = nextTime
+        }
+        probeLocked()
     }
 
     private func cancelPendingLocked() {
@@ -208,18 +220,21 @@ private final class HoverWorker: @unchecked Sendable {
             return
         }
 
-        lastProbeTime = CFAbsoluteTimeGetCurrent()
         let rawPoint = stateLock.withLock { _latestPoint }
-        var point = rawPoint
         let dx = rawPoint.x - lastPoint.x
         let dy = rawPoint.y - lastPoint.y
+        // Ignore sub-2pt micro-jitter so resting hand tremor never hammers WindowServer/AX.
+        if (dx * dx + dy * dy) < 4.0 && lastPoint != .zero {
+            return
+        }
+        var point = rawPoint
         if abs(dx) > 0.5 { point.x += dx > 0 ? 3 : -3 }
         if abs(dy) > 0.5 { point.y += dy > 0 ? 3 : -3 }
         lastPoint = rawPoint
 
-        // Single CGWindowList inspection: checks for open menus, Bespoke's own Settings
-        // window (handled via AppKit on main, never via background AX), and fast-path
-        // hit on the already-focused topmost window.
+        // Single CF-level CGWindowList inspection: checks for open menus, Bespoke's own Settings
+        // window, desktop/background skip cache, and fast-path hit on the already-focused window.
+        let topWindowID: CGWindowID
         switch inspectWindowStack(at: point, rawPoint: rawPoint) {
         case .blockedByMenu:
             cancelPendingLocked()
@@ -227,14 +242,24 @@ private final class HoverWorker: @unchecked Sendable {
         case .ownWindow(let wid, let bounds):
             scheduleOwnWindowLocked(windowID: wid, bounds: bounds)
             return
-        case .alreadyFocusedTopmost:
+        case .alreadyFocusedTopmost, .noNormalWindow:
             cancelPendingLocked()
             return
-        case .other:
-            break
+        case .other(let wid):
+            if wid != 0 && wid == lastSkippedWindowID
+                && (CFAbsoluteTimeGetCurrent() - lastSkippedWindowTime) < Self.skippedWindowTTL
+            {
+                cancelPendingLocked()
+                return
+            }
+            topWindowID = wid
         }
 
         guard let resolved = resolveTarget(at: point) else {
+            if topWindowID != 0 {
+                lastSkippedWindowID = topWindowID
+                lastSkippedWindowTime = CFAbsoluteTimeGetCurrent()
+            }
             cancelPendingLocked()
             return
         }
@@ -253,11 +278,14 @@ private final class HoverWorker: @unchecked Sendable {
                 return
             }
             if contained(focused.bounds, in: resolved.target.bounds) {
+                lastSkippedWindowID = topWindowID != 0 ? topWindowID : resolved.target.windowID
+                lastSkippedWindowTime = CFAbsoluteTimeGetCurrent()
                 cancelPendingLocked()
                 return
             }
         }
 
+        lastSkippedWindowID = 0
         scheduleLocked(resolved.target, window: resolved.window)
     }
 
@@ -265,64 +293,105 @@ private final class HoverWorker: @unchecked Sendable {
         case blockedByMenu
         case ownWindow(CGWindowID, CGRect)
         case alreadyFocusedTopmost
-        case other
+        case noNormalWindow
+        case other(CGWindowID)
+    }
+
+    private static func cfInt(_ dict: CFDictionary, _ key: CFString) -> Int? {
+        guard let raw = CFDictionaryGetValue(dict, Unmanaged.passUnretained(key).toOpaque()) else {
+            return nil
+        }
+        let cfNum = Unmanaged<CFTypeRef>.fromOpaque(raw).takeUnretainedValue()
+        guard CFGetTypeID(cfNum) == CFNumberGetTypeID() else { return nil }
+        var val = 0
+        return CFNumberGetValue(unsafeBitCast(cfNum, to: CFNumber.self), .intType, &val) ? val : nil
+    }
+
+    private static func cfDouble(_ dict: CFDictionary, _ key: CFString) -> Double? {
+        guard let raw = CFDictionaryGetValue(dict, Unmanaged.passUnretained(key).toOpaque()) else {
+            return nil
+        }
+        let cfNum = Unmanaged<CFTypeRef>.fromOpaque(raw).takeUnretainedValue()
+        guard CFGetTypeID(cfNum) == CFNumberGetTypeID() else { return nil }
+        var val = 0.0
+        return CFNumberGetValue(unsafeBitCast(cfNum, to: CFNumber.self), .doubleType, &val) ? val : nil
+    }
+
+    private static func cfString(_ dict: CFDictionary, _ key: CFString) -> String? {
+        guard let raw = CFDictionaryGetValue(dict, Unmanaged.passUnretained(key).toOpaque()) else {
+            return nil
+        }
+        let cfObj = Unmanaged<CFTypeRef>.fromOpaque(raw).takeUnretainedValue()
+        guard CFGetTypeID(cfObj) == CFStringGetTypeID() else { return nil }
+        return unsafeBitCast(cfObj, to: CFString.self) as String
+    }
+
+    private static func cfBounds(_ dict: CFDictionary) -> CGRect? {
+        guard let raw = CFDictionaryGetValue(dict, Unmanaged.passUnretained(kCGWindowBounds).toOpaque()) else {
+            return nil
+        }
+        let cfObj = Unmanaged<CFTypeRef>.fromOpaque(raw).takeUnretainedValue()
+        guard CFGetTypeID(cfObj) == CFDictionaryGetTypeID() else { return nil }
+        return CGRect(dictionaryRepresentation: unsafeBitCast(cfObj, to: CFDictionary.self))
     }
 
     private func inspectWindowStack(at point: CGPoint, rawPoint: CGPoint) -> StackInspection {
         guard
-            let list = CGWindowListCopyWindowInfo(
+            let cfList = CGWindowListCopyWindowInfo(
                 [.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
-                as? [[String: Any]]
-        else { return .other }
+        else { return .other(0) }
 
+        let count = CFArrayGetCount(cfList)
         var topmostLayer0: (pid: pid_t, wid: CGWindowID, bounds: CGRect)?
 
-        for info in list {
-            guard let layer = info[kCGWindowLayer as String] as? Int else { continue }
+        for i in 0..<count {
+            guard let ptr = CFArrayGetValueAtIndex(cfList, i) else { continue }
+            let info = unsafeBitCast(ptr, to: CFDictionary.self)
+            guard let layer = Self.cfInt(info, kCGWindowLayer) else { continue }
             let isMenuLayer = (layer >= Self.popUpMenuLevel && layer <= Self.popUpMenuLevel + 2)
             guard isMenuLayer || layer == 0 else { continue }
-            if let alpha = info[kCGWindowAlpha as String] as? Double, alpha < 0.05 { continue }
-            guard
-                let boundsDict = info[kCGWindowBounds as String] as? [String: Any],
-                let bounds = CGRect(dictionaryRepresentation: boundsDict as CFDictionary),
-                bounds.width >= 20, bounds.height >= 20
-            else { continue }
+            if let alpha = Self.cfDouble(info, kCGWindowAlpha), alpha < 0.05 { continue }
+            guard let bounds = Self.cfBounds(info), bounds.width >= 20, bounds.height >= 20 else {
+                continue
+            }
 
             if isMenuLayer {
                 return .blockedByMenu
             }
 
             if bounds.contains(point) {
-                if let owner = info[kCGWindowOwnerName as String] as? String,
+                if let owner = Self.cfString(info, kCGWindowOwnerName),
                     Self.chromeOwners.contains(owner)
                 {
                     continue
                 }
-                if let pid = info[kCGWindowOwnerPID as String] as? pid_t {
-                    let wid = (info[kCGWindowNumber as String] as? NSNumber)?.uint32Value ?? 0
-                    topmostLayer0 = (pid, wid, bounds)
+                if let pidVal = Self.cfInt(info, kCGWindowOwnerPID) {
+                    let wid = CGWindowID(Self.cfInt(info, kCGWindowNumber) ?? 0)
+                    topmostLayer0 = (pid_t(pidVal), wid, bounds)
                     break  // list is front-to-back; no popup menu can exist behind layer 0
                 }
             }
         }
 
-        if let top = topmostLayer0 {
-            if let focused = cachedFocused,
-                (CFAbsoluteTimeGetCurrent() - cachedFocusedTime) < Self.focusedCacheTTL,
-                focused.pid == top.pid,
-                top.wid != 0,
-                focused.windowID == top.wid
-            {
-                return .alreadyFocusedTopmost
-            }
-            if top.pid == selfPID {
-                if top.bounds.contains(rawPoint) {
-                    return .ownWindow(top.wid, top.bounds)
-                }
-                return .blockedByMenu  // nudged point clipped our own window edge
-            }
+        guard let top = topmostLayer0 else {
+            return .noNormalWindow
         }
-        return .other
+
+        if let focused = cachedFocused,
+            (CFAbsoluteTimeGetCurrent() - cachedFocusedTime) < Self.focusedCacheTTL,
+            focused.pid == top.pid,
+            top.wid != 0,
+            focused.windowID == top.wid
+        {
+            return .alreadyFocusedTopmost
+        }
+        if top.pid == selfPID {
+            if top.bounds.contains(rawPoint) {
+                return .ownWindow(top.wid, top.bounds)
+            }
+            return .blockedByMenu  // nudged point clipped our own window edge
+        }
+        return .other(top.wid)
     }
 
     private func scheduleOwnWindowLocked(windowID: CGWindowID, bounds: CGRect) {

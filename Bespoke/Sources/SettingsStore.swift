@@ -18,11 +18,12 @@ final class SettingsStore {
     private static let showChangelogAfterUpdateKey = "showChangelogAfterUpdate"
     private static let lastSeenAppVersionKey = "lastSeenAppVersion"
     private static let unseenFeatureSectionsKey = "unseenFeatureSections"
+    private static let unseenFeatureRowsKey = "unseenFeatureRows"
 
-    /// Maps each release version to the sidebar section raw values that received new features.
+    /// Maps each release version to `(sectionRawValue, rowFeatureID)` entries added in that release.
     /// Raw values mirror `SettingsSection` (`0: general, 1: keyboard, 2: trackpad, 3: windows, 4: display, 5: menuBar, 6: stats`).
-    static let newFeatureSectionRawValuesByVersion: [String: [Int]] = [
-        "1.1": [0, 3],
+    static let newFeatureItemsByVersion: [String: [(section: Int, rowID: String)]] = [
+        "1.1": [(6, "stats.onlineNetworkTools")],
     ]
 
     /// Fired after any assignment changes so the engine can re-apply that key.
@@ -63,6 +64,7 @@ final class SettingsStore {
     private(set) var autoCheckUpdates = true
     private(set) var showChangelogAfterUpdate = true
     private(set) var unseenFeatureSectionRawValues: Set<Int> = []
+    private(set) var unseenFeatureRowIDsBySection: [Int: Set<String>] = [:]
 
     init() {
         spotlight = Self.load(Self.spotlightKey, from: defaults)
@@ -103,6 +105,15 @@ final class SettingsStore {
         if let saved = defaults.array(forKey: Self.unseenFeatureSectionsKey) as? [Int] {
             unseenFeatureSectionRawValues = Set(saved)
         }
+        if let rawRows = defaults.dictionary(forKey: Self.unseenFeatureRowsKey) as? [String: [String]] {
+            var parsed: [Int: Set<String>] = [:]
+            for (k, v) in rawRows {
+                if let sec = Int(k), !v.isEmpty {
+                    parsed[sec] = Set(v)
+                }
+            }
+            unseenFeatureRowIDsBySection = parsed
+        }
     }
 
     func setAutoCheckUpdates(_ enabled: Bool) {
@@ -117,7 +128,7 @@ final class SettingsStore {
         defaults.set(enabled, forKey: Self.showChangelogAfterUpdateKey)
     }
 
-    /// Detects an upgrade to a newer app version, marks new-feature sidebar dots, and returns
+    /// Detects an upgrade to a newer app version, marks new-feature sidebar + row dots, and returns
     /// whether the Changelog sheet should pop up automatically.
     @discardableResult
     func handleAppVersionTransition(currentVersion: String) -> Bool {
@@ -126,17 +137,40 @@ final class SettingsStore {
             return false
         }
         defaults.set(currentVersion, forKey: Self.lastSeenAppVersionKey)
-        if let newSections = Self.newFeatureSectionRawValuesByVersion[currentVersion], !newSections.isEmpty {
-            unseenFeatureSectionRawValues.formUnion(newSections)
-            defaults.set(Array(unseenFeatureSectionRawValues), forKey: Self.unseenFeatureSectionsKey)
+        if let items = Self.newFeatureItemsByVersion[currentVersion], !items.isEmpty {
+            for item in items {
+                unseenFeatureSectionRawValues.insert(item.section)
+                unseenFeatureRowIDsBySection[item.section, default: []].insert(item.rowID)
+            }
+            persistUnseenFeatureState()
         }
         guard let lastSeen else { return false }
         return showChangelogAfterUpdate && lastSeen != currentVersion
     }
 
+    /// Clears only the sidebar blue dot when the user clicks into that section; row dots remain visible until they leave.
     func markFeatureSectionSeen(rawValue: Int) {
         guard unseenFeatureSectionRawValues.remove(rawValue) != nil else { return }
+        persistUnseenFeatureState()
+    }
+
+    /// Clears in-page new-feature row dots when the user navigates away from that section (or closes Settings).
+    func markFeatureRowsSeen(inSectionRawValue rawValue: Int) {
+        guard unseenFeatureRowIDsBySection.removeValue(forKey: rawValue) != nil else { return }
+        persistUnseenFeatureState()
+    }
+
+    func isFeatureRowNew(_ rowID: String, inSectionRawValue rawValue: Int) -> Bool {
+        unseenFeatureRowIDsBySection[rawValue]?.contains(rowID) == true
+    }
+
+    private func persistUnseenFeatureState() {
         defaults.set(Array(unseenFeatureSectionRawValues), forKey: Self.unseenFeatureSectionsKey)
+        var encoded: [String: [String]] = [:]
+        for (sec, ids) in unseenFeatureRowIDsBySection where !ids.isEmpty {
+            encoded[String(sec)] = Array(ids)
+        }
+        defaults.set(encoded, forKey: Self.unseenFeatureRowsKey)
     }
 
     func setSwishConfig(_ config: SwishConfig) {

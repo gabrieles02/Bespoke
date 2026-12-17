@@ -93,6 +93,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
                 self.openChangelog()
             }
         }
+        refreshSidebarBadges()
     }
 
     func windowDidBecomeKey(_ notification: Notification) {
@@ -104,6 +105,14 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
+        // Leaving the currently viewed page clears any in-page What's New dots shown on it.
+        store.markFeatureRowsSeen(inSectionRawValue: activeSection.rawValue)
+        activeGuideSheet?.dismiss()
+        activeGuideSheet = nil
+        activeConfirmSheet?.dismiss(confirmed: false)
+        activeConfirmSheet = nil
+        activeChangelogSheet?.dismiss()
+        activeChangelogSheet = nil
         if let id = accessObserverID {
             AccessibilityMonitor.shared.removeObserver(id)
             accessObserverID = nil
@@ -255,7 +264,12 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
 
     private func selectSection(_ section: SettingsSection) {
         cancelRecordings()
+        if section != activeSection {
+            // Clear in-page What's New row dots on the page we are leaving.
+            store.markFeatureRowsSeen(inSectionRawValue: activeSection.rawValue)
+        }
         activeSection = section
+        // Clear the sidebar dot immediately upon entering this page; in-page row dots stay visible until we leave.
         store.markFeatureSectionSeen(rawValue: section.rawValue)
         for (s, btn) in sidebarButtons {
             btn.isSelected = (s == section)
@@ -358,6 +372,27 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         page.addArrangedSubview(card)
         card.leadingAnchor.constraint(equalTo: page.leadingAnchor, constant: 20).isActive = true
         card.trailingAnchor.constraint(equalTo: page.trailingAnchor, constant: -20).isActive = true
+
+        // Place What's New margin dots directly in `detailDocument` (outside `SettingsCard`'s
+        // rounded layer bounds) so they sit cleanly in the 20pt left gutter and are never clipped.
+        if !card.newFeatureRows.isEmpty {
+            var trackedDots: [(row: NSView, dot: AdaptiveFeatureDotView)] = []
+            for row in card.newFeatureRows {
+                let dot = AdaptiveFeatureDotView(diameter: 7)
+                dot.isHidden = row.isHidden
+                detailDocument.addSubview(dot)
+                NSLayoutConstraint.activate([
+                    dot.centerXAnchor.constraint(equalTo: detailDocument.leadingAnchor, constant: 10),
+                    dot.centerYAnchor.constraint(equalTo: row.centerYAnchor),
+                ])
+                trackedDots.append((row, dot))
+            }
+            card.onSubrowsCollapsedChanged = { _ in
+                for pair in trackedDots {
+                    pair.dot.isHidden = pair.row.isHidden
+                }
+            }
+        }
     }
 
     @discardableResult
@@ -433,28 +468,19 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         glyph.translatesAutoresizingMaskIntoConstraints = false
 
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.1"
-        let versionStr = NSMutableAttributedString(
-            string: "Bespoke ",
-            attributes: [
-                .font: NSFont.systemFont(ofSize: 13, weight: .medium),
-                .foregroundColor: NSColor.labelColor.withAlphaComponent(0.86),
-            ]
-        )
-        versionStr.append(
-            NSAttributedString(
-                string: version,
-                attributes: [
-                    .font: NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .regular),
-                    .foregroundColor: NSColor.secondaryLabelColor,
-                ]
-            )
-        )
-        let versionLbl = NSTextField(labelWithAttributedString: versionStr)
+        let nameLbl = NSTextField(labelWithString: "Bespoke")
+        nameLbl.font = .systemFont(ofSize: 13, weight: .medium)
+        nameLbl.textColor = .labelColor
 
-        let leftStack = NSStackView(views: [glyph, versionLbl])
+        let versionLbl = NSTextField(labelWithString: "v\(version)")
+        versionLbl.font = .monospacedDigitSystemFont(ofSize: 13, weight: .regular)
+        versionLbl.textColor = .secondaryLabelColor
+
+        let leftStack = NSStackView(views: [glyph, nameLbl, versionLbl])
         leftStack.orientation = .horizontal
         leftStack.alignment = .centerY
-        leftStack.spacing = 7
+        leftStack.spacing = 6
+        leftStack.setCustomSpacing(7, after: glyph)
         leftStack.translatesAutoresizingMaskIntoConstraints = false
 
         let quitPill = SubtlePillButton(title: "Quit", role: .destructive)
@@ -1072,7 +1098,47 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         addMod("GPU", symbol: "square.stack.3d.up", keyPath: \.showGPU)
         addMod("Memory", symbol: "memorychip", keyPath: \.showMemory)
         addMod("Storage", symbol: "internaldrive", keyPath: \.showDisk)
-        addMod("Network & Ping", symbol: "network", keyPath: \.showNetwork)
+
+        let networkRow = SettingsToggleRow(title: "Network & Ping", symbolName: "network")
+        networkRow.isOn = store.statsConfig.showNetwork
+
+        let onlineRow = SettingsToggleRow(
+            title: "Online speed test, ping & IP",
+            symbolName: "arrow.turn.down.right",
+            leadingIndent: 18,
+            infoPopoverText:
+                "Enables live ping (1.1.1.1), public IP lookup (api.ipify.org), and on-demand speed tests (Cloudflare) while the Stats panel is open.\n\nWhen off, Bespoke makes no internet requests except update checks if enabled."
+        )
+        onlineRow.isOn = store.statsConfig.enableOnlineNetworkTools
+        onlineRow.onToggle = { [weak self] on in
+            guard let self else { return }
+            var next = self.store.statsConfig
+            next.enableOnlineNetworkTools = on
+            self.store.setStatsConfig(next)
+        }
+
+        networkRow.onToggle = { [weak self, weak modCard, weak onlineRow, weak page] on in
+            guard let self else { return }
+            var next = self.store.statsConfig
+            next.showNetwork = on
+            self.store.setStatsConfig(next)
+            guard let modCard, let onlineRow else { return }
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.16
+                ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                ctx.allowsImplicitAnimation = true
+                modCard.setRow(onlineRow, hidden: !on)
+                page?.layoutSubtreeIfNeeded()
+            }
+        }
+
+        modCard.addRow(networkRow)
+        modCard.addRow(
+            onlineRow,
+            isNewFeature: store.isFeatureRowNew(
+                "stats.onlineNetworkTools", inSectionRawValue: SettingsSection.stats.rawValue)
+        )
+        modCard.setRow(onlineRow, hidden: !store.statsConfig.showNetwork)
         addCard(modCard, to: page)
     }
 
@@ -1141,6 +1207,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
 
     private func openChangelog() {
         guard let hostWindow = window else { return }
+        activeChangelogSheet?.dismiss()
         cancelRecordings()
         let sheet = ChangelogSheetController(store: store) { [weak self] in
             self?.activeChangelogSheet = nil
@@ -1195,6 +1262,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
 
     private func openGuide(for section: SettingsSection) {
         guard let hostWindow = window else { return }
+        activeGuideSheet?.dismiss()
         cancelRecordings()
         let guide = FeatureGuideSheetController(section: section) { [weak self] in
             self?.activeGuideSheet = nil

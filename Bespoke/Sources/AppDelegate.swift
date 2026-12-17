@@ -137,6 +137,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         wakeRefreshWorkItem?.cancel()
         wakeRefreshWorkItem = nil
         SwishController.pauseForSleep()
+        BrightnessController.pauseForSleep()
         EdgeSliderController.resetState()
         MultitouchStream.shared.pause()
         UnifiedEventTap.shared.suspend()

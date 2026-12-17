@@ -65,6 +65,7 @@ final class MenuBarStatsController: NSObject {
             SystemTelemetry.shared.updateConfig(config)
         }
         dashboardVC?.applyConfig(config)
+        flyout?.applyConfig(config)
 
         if config.menuBarMode == .hidden {
             closeDashboard()
@@ -185,6 +186,7 @@ final class MenuBarStatsController: NSObject {
         isMouseInsideFlyout = false
         vc.setActiveHoverSection(nil)
         vc.applyConfig(store.statsConfig)
+        flyout?.applyConfig(store.statsConfig)
         vc.update(with: SystemTelemetry.shared.latest)
         SystemTelemetry.shared.setPopoverOpen(true)
 

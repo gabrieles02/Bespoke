@@ -26,6 +26,8 @@ final class SwishTooltip {
     private var flashHideWork: DispatchWorkItem?
     private var flashOriginPoint: NSPoint = .zero
     private var flashMoveMonitor: Any?
+    private var cachedScreenFrames: [NSRect] = []
+    private var screenObserver: NSObjectProtocol?
 
     private static let tooltipSize = NSSize(width: 44, height: 32)
 
@@ -53,6 +55,16 @@ final class SwishTooltip {
 
         self.panel = panel
         self.canvas = canvas
+        self.cachedScreenFrames = NSScreen.screens.map(\.frame)
+        self.screenObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.cachedScreenFrames = NSScreen.screens.map(\.frame)
+            }
+        }
     }
 
     /// Displays or updates the Hairline Glass tooltip centered directly on the live cursor,
@@ -180,8 +192,10 @@ final class SwishTooltip {
         var x = mouse.x - w * 0.5
         var y = mouse.y - h * 0.5
 
-        if let screen = NSScreen.screens.first(where: { $0.frame.contains(mouse) }) ?? NSScreen.main {
-            let bounds = screen.frame.insetBy(dx: 4, dy: 4)
+        if let screenFrame = cachedScreenFrames.first(where: { $0.contains(mouse) })
+            ?? cachedScreenFrames.first
+        {
+            let bounds = screenFrame.insetBy(dx: 4, dy: 4)
             x = max(bounds.minX, min(x, bounds.maxX - w))
             y = max(bounds.minY, min(y, bounds.maxY - h))
         }
