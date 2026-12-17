@@ -467,7 +467,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         glyph.imageScaling = .scaleProportionallyDown
         glyph.translatesAutoresizingMaskIntoConstraints = false
 
-        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.2"
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.3"
         let nameLbl = NSTextField(labelWithString: "Bespoke")
         nameLbl.font = .systemFont(ofSize: 13, weight: .medium)
         nameLbl.textColor = .labelColor

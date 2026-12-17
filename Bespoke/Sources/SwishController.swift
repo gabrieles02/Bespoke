@@ -1036,6 +1036,22 @@ private final class SwishWorker: @unchecked Sendable {
         }
 
         if window.pid == selfPID {
+            if action == .restoreOrHide {
+                let prevSaved = savedFrames[window.windowID]
+                let restore = SwishRestoreTarget.resolve(
+                    savedRecord: prevSaved,
+                    currentFrame: window.currentFrame,
+                    visibleFrame: window.visibleScreenFrame
+                )
+                if restore.didRestore {
+                    clearSavedFrame(for: window.windowID)
+                    scheduleWindowMove(
+                        window: window, from: window.currentFrame, to: restore.target,
+                        animate: config.animateResize)
+                    return
+                }
+                clearSavedFrame(for: window.windowID)
+            }
             let winID = Int(window.windowID)
             DispatchQueue.main.async {
                 guard let nsWin = NSApp.windows.first(where: {
@@ -1044,7 +1060,7 @@ private final class SwishWorker: @unchecked Sendable {
                 switch action {
                 case .closeWindow: nsWin.close()
                 case .minimize, .restoreOrMinimize: nsWin.miniaturize(nil)
-                case .hideApp: NSApp.hide(nil)
+                case .hideApp, .restoreOrHide: NSApp.hide(nil)
                 case .quitApp: NSApp.terminate(nil)
                 default: break
                 }
@@ -1078,6 +1094,23 @@ private final class SwishWorker: @unchecked Sendable {
                     axWin, kAXMinimizedAttribute as CFString, kCFBooleanTrue)
             }
 
+        case .restoreOrHide:
+            let prevSaved = savedFrames[window.windowID]
+            let restore = SwishRestoreTarget.resolve(
+                savedRecord: prevSaved,
+                currentFrame: window.currentFrame,
+                visibleFrame: window.visibleScreenFrame
+            )
+            if restore.didRestore {
+                clearSavedFrame(for: window.windowID)
+                scheduleWindowMove(
+                    window: window, from: window.currentFrame, to: restore.target,
+                    animate: config.animateResize)
+            } else {
+                clearSavedFrame(for: window.windowID)
+                hideApplication(pid: window.pid)
+            }
+
         case .closeWindow:
             if let closeBtn = AXHelpers.element(axWin, kAXCloseButtonAttribute as CFString) {
                 _ = AXUIElementPerformAction(closeBtn, kAXPressAction as CFString)
@@ -1088,8 +1121,7 @@ private final class SwishWorker: @unchecked Sendable {
             DispatchQueue.main.async { NSRunningApplication(processIdentifier: pid)?.terminate() }
 
         case .hideApp:
-            let pid = window.pid
-            DispatchQueue.main.async { NSRunningApplication(processIdentifier: pid)?.hide() }
+            hideApplication(pid: window.pid)
 
         case .toggleFullscreen:
             var val: AnyObject?
@@ -1105,6 +1137,17 @@ private final class SwishWorker: @unchecked Sendable {
 
         default:
             break
+        }
+    }
+
+    private func hideApplication(pid: pid_t) {
+        DispatchQueue.main.async {
+            if NSRunningApplication(processIdentifier: pid)?.hide() == true {
+                return
+            }
+            let app = AXUIElementCreateApplication(pid)
+            AXUIElementSetMessagingTimeout(app, 0.20)
+            _ = AXUIElementSetAttributeValue(app, kAXHiddenAttribute as CFString, kCFBooleanTrue)
         }
     }
 

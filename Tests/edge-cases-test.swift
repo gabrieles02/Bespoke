@@ -796,6 +796,22 @@ struct EdgeCases {
                 && colSixth.update(cx: 0.5, cy: 0.56, sensitivity: .normal)
                 && colSixth.currentSpan.minRow == 0 && colSixth.currentSpan.maxRow == 0,
             "J35b leftTwoSixths enters 3×2 Sixths stepper and nudging up narrows cleanly to Top-Left 1/6")
+        expect(
+            SwishAction.snapPickerOptions.contains(.hideApp)
+                && SwishAction.snapPickerOptions.contains(.restoreOrHide)
+                && SwishAction.windowActionPickerOptions.contains(.hideApp)
+                && SwishAction.windowActionPickerOptions.contains(.restoreOrHide)
+                && SwishAction.hideApp.title == "Hide"
+                && SwishAction.restoreOrHide.title == "Restore / Hide",
+            "J36 Hide and Restore / Hide are available in all Windows gesture pickers")
+
+        var hideCfg = SwishConfig()
+        hideCfg.swipeDown = SwishActionBinding(action: .restoreOrHide)
+        hideCfg.pinchIn = SwishActionBinding(action: .hideApp)
+        expect(
+            hideCfg.resolveAction(for: .down, heldModifiers: []) == .restoreOrHide
+                && hideCfg.resolveAction(for: .pinchIn, heldModifiers: []) == .hideApp,
+            "J36b Hide and Restore / Hide resolve cleanly for swipe-down and pinch-in")
     }
 
     // MARK: - K: Trackpad Edge Sliders accidental-touch & palm rejection model.

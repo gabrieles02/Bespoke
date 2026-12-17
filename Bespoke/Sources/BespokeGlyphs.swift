@@ -228,7 +228,7 @@ enum BespokeGlyphs {
     static func isCircularAction(_ action: SwishAction) -> Bool {
         switch action {
         case .closeWindow, .quitApp, .minimize, .restoreOrMinimize,
-            .toggleFullscreen, .hideApp, .center, .restoreOrCenter:
+            .toggleFullscreen, .hideApp, .restoreOrHide, .center, .restoreOrCenter:
             true
         default:
             false
@@ -240,7 +240,7 @@ enum BespokeGlyphs {
         case .closeWindow, .quitApp: mutedCoral
         case .minimize, .restoreOrMinimize: mutedAmber
         case .toggleFullscreen: mutedSage
-        case .hideApp: mutedNeutral
+        case .hideApp, .restoreOrHide: mutedNeutral
         default: snapBlue
         }
     }
@@ -344,9 +344,28 @@ enum BespokeGlyphs {
                 ctx.addLine(to: CGPoint(x: cx, y: cy + pr * 1.12))
                 ctx.strokePath()
 
-            case .minimize, .restoreOrMinimize, .hideApp:
+            case .minimize, .restoreOrMinimize:
                 ctx.move(to: CGPoint(x: cx - r * 1.15, y: cy))
                 ctx.addLine(to: CGPoint(x: cx + r * 1.15, y: cy))
+                ctx.strokePath()
+
+            case .hideApp, .restoreOrHide:
+                // Crisp crossed-eye glyph so Hide is visually distinct from Minimize (`—`).
+                let ew = r * 1.45
+                let eh = r * 0.85
+                ctx.move(to: CGPoint(x: cx - ew, y: cy))
+                ctx.addQuadCurve(
+                    to: CGPoint(x: cx + ew, y: cy),
+                    control: CGPoint(x: cx, y: cy + eh * 1.45))
+                ctx.move(to: CGPoint(x: cx - ew, y: cy))
+                ctx.addQuadCurve(
+                    to: CGPoint(x: cx + ew, y: cy),
+                    control: CGPoint(x: cx, y: cy - eh * 1.45))
+                ctx.strokePath()
+                // Diagonal slash through eye
+                let slash = r * 1.15
+                ctx.move(to: CGPoint(x: cx - slash, y: cy - slash * 0.85))
+                ctx.addLine(to: CGPoint(x: cx + slash, y: cy + slash * 0.85))
                 ctx.strokePath()
 
             case .toggleFullscreen:

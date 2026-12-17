@@ -162,6 +162,7 @@ enum SwishAction: String, CaseIterable, Codable, Hashable, Sendable, Identifiabl
     case center
     case restoreOrCenter
     case restoreOrMinimize
+    case restoreOrHide
     case minimize
     case closeWindow
     case quitApp
@@ -203,6 +204,7 @@ enum SwishAction: String, CaseIterable, Codable, Hashable, Sendable, Identifiabl
         case .center: "Center"
         case .restoreOrCenter: "Restore / Center"
         case .restoreOrMinimize: "Restore / Minimize"
+        case .restoreOrHide: "Restore / Hide"
         case .minimize: "Minimize"
         case .closeWindow: "Close"
         case .quitApp: "Quit"
@@ -290,6 +292,8 @@ enum SwishAction: String, CaseIterable, Codable, Hashable, Sendable, Identifiabl
         .center,
         .minimize,
         .restoreOrMinimize,
+        .hideApp,
+        .restoreOrHide,
         .closeWindow,
         .toggleFullscreen,
     ]
@@ -299,8 +303,9 @@ enum SwishAction: String, CaseIterable, Codable, Hashable, Sendable, Identifiabl
         .quitApp,
         .minimize,
         .restoreOrMinimize,
-        .toggleFullscreen,
         .hideApp,
+        .restoreOrHide,
+        .toggleFullscreen,
         .maximize,
         .almostMaximize,
         .restoreOrCenter,

@@ -79,7 +79,7 @@ final class UpdateService {
     private var observers: [UUID: () -> Void] = [:]
 
     var currentVersion: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.2"
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.3"
     }
 
     var feedbackURL: URL {
@@ -378,6 +378,22 @@ final class UpdateService {
 
     /// Bundled release notes shown immediately offline or before the first GitHub fetch completes.
     static let bundledFallbackReleases: [ReleaseNote] = [
+        ReleaseNote(
+            tagName: "v1.3",
+            version: "1.3",
+            title: "Bespoke 1.3",
+            publishedDate: nil,
+            body: """
+            ## New
+            - Hide and Restore / Hide actions available in all Windows titlebar gesture pickers (so hidden apps can be brought right back with Cmd+Tab)
+            - One-click Restart Wi-Fi cycle in the Stats Network flyout (available even when Wi-Fi is disconnected)
+
+            ## Improvements
+            - Distinct crossed-eye glyph for Hide actions in Settings and the floating gesture tooltip
+            """,
+            htmlURL: "https://github.com/\(repoOwner)/\(repoName)/releases/tag/v1.3",
+            downloadURL: nil
+        ),
         ReleaseNote(
             tagName: "v1.2",
             version: "1.2",

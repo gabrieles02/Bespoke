@@ -686,6 +686,117 @@ final class NetworkSpeedTester {
     }
 }
 
+// MARK: - One-Click Wi-Fi Reset Cycle (CoreWLAN + `networksetup` Fallback, Zero Sudo)
+
+enum WiFiResetState: Equatable, Sendable {
+    case idle
+    case turningOff
+    case reconnecting
+    case failed(String)
+
+    var isBusy: Bool {
+        self == .turningOff || self == .reconnecting
+    }
+}
+
+@MainActor
+final class WiFiResetController {
+    static let shared = WiFiResetController()
+
+    var onStateChange: ((WiFiResetState) -> Void)?
+    private(set) var state: WiFiResetState = .idle {
+        didSet {
+            if oldValue != state { onStateChange?(state) }
+        }
+    }
+
+    private var activeTask: Task<Void, Never>?
+    private lazy var cachedHasWiFi: Bool = {
+        CWWiFiClient.shared().interface() != nil
+    }()
+
+    private init() {}
+
+    var hasWiFiInterface: Bool { cachedHasWiFi }
+
+    func startResetCycle() {
+        guard !state.isBusy else { return }
+        activeTask?.cancel()
+        state = .turningOff
+
+        activeTask = Task { [weak self] in
+            guard let self else { return }
+            let ifaceName = CWWiFiClient.shared().interface()?.interfaceName ?? "en0"
+
+            let turnedOff = await Task.detached(priority: .userInitiated) {
+                Self.setWiFiPower(false, interfaceName: ifaceName)
+            }.value
+            guard turnedOff else {
+                self.state = .failed("Could not toggle Wi-Fi")
+                try? await Task.sleep(for: .seconds(2.5))
+                if case .failed = self.state { self.state = .idle }
+                self.activeTask = nil
+                return
+            }
+
+            // Hold radio off briefly so association, DHCP, and mDNS state cleanly reset.
+            try? await Task.sleep(for: .milliseconds(1200))
+
+            self.state = .reconnecting
+            let turnedOn = await Task.detached(priority: .userInitiated) {
+                Self.setWiFiPower(true, interfaceName: ifaceName)
+            }.value
+            guard turnedOn else {
+                self.state = .failed("Could not re-enable Wi-Fi")
+                try? await Task.sleep(for: .seconds(2.5))
+                if case .failed = self.state { self.state = .idle }
+                self.activeTask = nil
+                return
+            }
+
+            SystemTelemetry.shared.invalidateWiFiCache()
+
+            // Wait up to ~6 s for Wi-Fi to reassociate so the UI reflects reconnection cleanly.
+            for _ in 0..<15 {
+                try? await Task.sleep(for: .milliseconds(400))
+                let associated = await Task.detached(priority: .utility) {
+                    (CWWiFiClient.shared().interface()?.rssiValue() ?? 0) < 0
+                }.value
+                if associated {
+                    break
+                }
+            }
+
+            SystemTelemetry.shared.invalidateWiFiCache()
+            self.state = .idle
+            self.activeTask = nil
+        }
+    }
+
+    private nonisolated static func setWiFiPower(_ on: Bool, interfaceName: String) -> Bool {
+        if let iface = CWWiFiClient.shared().interface() {
+            do {
+                try iface.setPower(on)
+                return true
+            } catch {
+                // Fall back to `networksetup` below if CoreWLAN power control is restricted.
+            }
+        }
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/sbin/networksetup")
+        proc.arguments = ["-setairportpower", interfaceName, on ? "on" : "off"]
+        proc.standardOutput = FileHandle.nullDevice
+        proc.standardError = FileHandle.nullDevice
+        do {
+            try proc.run()
+            proc.waitUntilExit()
+            return proc.terminationStatus == 0
+        } catch {
+            return false
+        }
+    }
+}
+
 // MARK: - Telemetry Engine
 
 /// Ultra-low-power, zero-leak macOS system telemetry sampler.
@@ -787,6 +898,13 @@ final class SystemTelemetry {
 
     func flushBatteryHistory() {
         worker.flushBatteryHistoryIfDirty()
+    }
+
+    func invalidateWiFiCache() {
+        worker.invalidateWiFiCache()
+        if isPopoverOpen {
+            sampleNow(full: true, includeProcesses: false)
+        }
     }
 
     func stop() {
@@ -1119,6 +1237,12 @@ private final class TelemetryWorker: @unchecked Sendable {
     func flushBatteryHistoryIfDirty() {
         queue.async { [self] in
             self.flushBatteryHistoryLocked(force: true)
+        }
+    }
+
+    func invalidateWiFiCache() {
+        queue.async { [self] in
+            self.cachedWiFi = nil
         }
     }
 
