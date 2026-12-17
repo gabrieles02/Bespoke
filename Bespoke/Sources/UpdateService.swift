@@ -102,9 +102,27 @@ final class UpdateService {
             let decoded = try? JSONDecoder().decode([ReleaseNote].self, from: data),
             !decoded.isEmpty
         {
-            self.releases = decoded
+            self.releases = Self.mergeWithBundled(decoded)
         } else {
             self.releases = Self.bundledFallbackReleases
+        }
+    }
+
+    /// Merges live/cached GitHub releases with `bundledFallbackReleases` (preferring GitHub entries
+    /// when versions match) and sorts newest-first so an upgraded build always shows its own notes
+    /// immediately even offline or before GitHub responds.
+    private static func mergeWithBundled(_ remote: [ReleaseNote]) -> [ReleaseNote] {
+        var byVersion: [String: ReleaseNote] = [:]
+        for item in bundledFallbackReleases {
+            byVersion[item.version] = item
+        }
+        for item in remote {
+            byVersion[item.version] = item
+        }
+        return byVersion.values.sorted { a, b in
+            if VersionComparator.isVersion(a.version, newerThan: b.version) { return true }
+            if VersionComparator.isVersion(b.version, newerThan: a.version) { return false }
+            return a.tagName > b.tagName
         }
     }
 
@@ -147,8 +165,9 @@ final class UpdateService {
         do {
             let fetched = try await fetchReleasesFromGitHub()
             if !fetched.isEmpty {
-                releases = fetched
-                persistCache(fetched)
+                let merged = Self.mergeWithBundled(fetched)
+                releases = merged
+                persistCache(merged)
                 if let latest = fetched.first,
                     VersionComparator.isVersion(latest.version, newerThan: currentVersion)
                 {
@@ -171,8 +190,9 @@ final class UpdateService {
         do {
             let fetched = try await fetchReleasesFromGitHub()
             if !fetched.isEmpty {
-                releases = fetched
-                persistCache(fetched)
+                let merged = Self.mergeWithBundled(fetched)
+                releases = merged
+                persistCache(merged)
                 if let latest = fetched.first,
                     VersionComparator.isVersion(latest.version, newerThan: currentVersion)
                 {

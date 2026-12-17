@@ -6,8 +6,8 @@ final class ChangelogSheetController {
     private let store: SettingsStore
     private weak var hostWindow: NSWindow?
     private var sheetWindow: KeyableSheetWindow?
-    private var keyMonitor: Any?
-    private var clickOutsideMonitor: Any?
+    private nonisolated(unsafe) var keyMonitor: Any?
+    private nonisolated(unsafe) var clickOutsideMonitor: Any?
     private var didDismiss = false
     private let onDismiss: () -> Void
 
@@ -17,6 +17,11 @@ final class ChangelogSheetController {
     init(store: SettingsStore, onDismiss: @escaping () -> Void) {
         self.store = store
         self.onDismiss = onDismiss
+    }
+
+    deinit {
+        if let monitor = keyMonitor { NSEvent.removeMonitor(monitor) }
+        if let monitor = clickOutsideMonitor { NSEvent.removeMonitor(monitor) }
     }
 
     func present(over window: NSWindow) {
