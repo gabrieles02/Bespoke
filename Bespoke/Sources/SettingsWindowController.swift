@@ -559,7 +559,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         lbl.font = .systemFont(ofSize: 12.5, weight: .medium)
         lbl.textColor = .systemGreen
 
-        let btn = SubtlePillButton(title: "Grant…", role: .neutral)
+        let btn = SubtlePillButton(title: "Grant permissions", role: .neutral)
         btn.onClick = { [weak self] in self?.openAccessibility() }
 
         row.addArrangedSubview(img)
@@ -1204,7 +1204,9 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     }
 
     @objc private func openAccessibility() {
-        Permissions.openAccessibilitySettings()
+        if !Permissions.ensureAccessibility() {
+            Permissions.openAccessibilitySettings()
+        }
     }
 }
 

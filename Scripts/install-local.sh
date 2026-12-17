@@ -5,12 +5,19 @@ set -euo pipefail
 cd "$(dirname "$0")/.." || exit 1
 export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
 
-IDENTITY="${CODE_SIGN_IDENTITY:--}"
+if [ -n "${CODE_SIGN_IDENTITY:-}" ]; then
+    IDENTITY="$CODE_SIGN_IDENTITY"
+elif security find-identity -v -p codesigning 2>/dev/null | grep -q '"Bespoke Self-Signed"'; then
+    IDENTITY="Bespoke Self-Signed"
+else
+    DEV_CERT="$(security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/Apple Development:/{print $2; exit}')"
+    IDENTITY="${DEV_CERT:--}"
+fi
 DERIVED="build/DerivedData"
 APP_NAME="Bespoke.app"
 DEST="/Applications/${APP_NAME}"
 
-echo "▸ Building ${APP_NAME} (Release)…"
+echo "▸ Building ${APP_NAME} (Release, signing: ${IDENTITY})…"
 xcodebuild -project Bespoke.xcodeproj -scheme Bespoke -configuration Release \
     -derivedDataPath "$DERIVED" \
     CODE_SIGN_STYLE=Manual \
