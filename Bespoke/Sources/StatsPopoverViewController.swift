@@ -43,9 +43,8 @@ final class StatsPopoverViewController: NSViewController {
     private let effLegend = NSTextField(labelWithString: "Efficiency 0%")
     private let perfLegend = NSTextField(labelWithString: "Performance 0%")
 
-    // 3. Thermal & GPU Overview (prominent Nominal pill + 4 airy rings)
+    // 3. Thermal & GPU Overview (4 airy rings)
     private let sensorsSection = HoverSectionView(section: .sensors)
-    private let thermalBadge = StatusBadgePill(text: "Nominal", color: StatsPalette.sage)
     private let cpuTempRing = CircularRingGauge(size: .compact, subtitle: "CPU", color: StatsPalette.blue)
     private let ssdTempRing = CircularRingGauge(size: .compact, subtitle: "SSD", color: StatsPalette.teal)
     private let batTempRing = CircularRingGauge(size: .compact, subtitle: "Battery", color: StatsPalette.sage)
@@ -70,7 +69,7 @@ final class StatsPopoverViewController: NSViewController {
         section: .network, insets: NSEdgeInsets(top: 9, left: 13, bottom: 9, right: 13))
     private let netStatusDot = AdaptiveDotView(color: StatsPalette.sage, diameter: 7)
     private let netTitleLabel = NSTextField(labelWithString: "Wi-Fi")
-    private let netQualityBadge = StatusBadgePill(text: "Good", color: StatsPalette.sage)
+    private let netQualityBadge = StatusBadgePill(text: "10/10", color: StatsPalette.sage)
     private let netRateLabel = NSTextField(labelWithString: "")
     private let netPingLabel = NSTextField(labelWithString: "—")
 
@@ -282,14 +281,6 @@ final class StatsPopoverViewController: NSViewController {
     private func updateSensorsAndGPU(
         _ sensors: SensorsSnapshot, gpu: GPUSnapshot, battery: BatterySnapshot
     ) {
-        let thermalColor: NSColor = switch sensors.thermalSeverity {
-        case 3: StatsPalette.coral
-        case 2: StatsPalette.amber
-        case 1: StatsPalette.blue
-        default: StatsPalette.sage
-        }
-        thermalBadge.update(text: sensors.thermalStateTitle, color: thermalColor)
-
         let cpuT = sensors.cpuTempC
         cpuTempRing.update(
             progress: (cpuT ?? 0) / 105.0,
@@ -337,13 +328,7 @@ final class StatsPopoverViewController: NSViewController {
     private func updateDisk(_ disk: DiskSnapshot) {
         diskNameLabel.stringValue = disk.volumeName
         diskAvailLabel.stringValue = "\(TelemetryFormat.gigabytes(disk.freeBytes)) available"
-        let activeIO = disk.readBytesPerSec + disk.writeBytesPerSec
-        if activeIO >= 10_000 {
-            diskRateLabel.stringValue =
-                "R \(TelemetryFormat.compactRate(disk.readBytesPerSec)) · W \(TelemetryFormat.compactRate(disk.writeBytesPerSec))"
-        } else {
-            diskRateLabel.stringValue = String(format: "%.0f%% used", disk.usedPercent)
-        }
+        diskRateLabel.stringValue = String(format: "%.0f%% used", disk.usedPercent)
         let barColor = disk.usedPercent >= 88 ? StatsPalette.coral : StatsPalette.blue
         diskBar.setFraction(disk.usedPercent / 100.0, color: barColor)
     }
@@ -356,7 +341,10 @@ final class StatsPopoverViewController: NSViewController {
             let quality = TelemetryMath.wifiQuality(rssi: rssi, noise: net.wifiNoise)
             netTitleLabel.stringValue = net.wifiSSID ?? "Wi-Fi"
             netQualityBadge.isHidden = false
-            netQualityBadge.update(text: quality.grade.rawValue, color: StatsPalette.wifiColor(quality.grade))
+            netQualityBadge.update(
+                text: "\(quality.scoreOutOf10)/10",
+                color: StatsPalette.wifiColor(quality.grade)
+            )
         } else {
             netTitleLabel.stringValue = isOnline ? net.interfaceName : "Offline"
             netQualityBadge.isHidden = true
@@ -365,7 +353,7 @@ final class StatsPopoverViewController: NSViewController {
         let totalNet = net.bytesInPerSec + net.bytesOutPerSec
         if totalNet >= 1_000 {
             netRateLabel.stringValue =
-                "↑ \(TelemetryFormat.compactRate(net.bytesOutPerSec))  ↓ \(TelemetryFormat.compactRate(net.bytesInPerSec))"
+                "↑ \(TelemetryFormat.bytesPerSec(net.bytesOutPerSec))  ↓ \(TelemetryFormat.bytesPerSec(net.bytesInPerSec))"
         } else {
             netRateLabel.stringValue = ""
         }
@@ -470,7 +458,6 @@ final class StatsPopoverViewController: NSViewController {
         sp.setContentHuggingPriority(.defaultLow, for: .horizontal)
 
         head.addArrangedSubview(title)
-        head.addArrangedSubview(thermalBadge)
         head.addArrangedSubview(sp)
         addToSection(head, in: sensorsSection)
 

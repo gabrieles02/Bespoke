@@ -197,25 +197,27 @@ final class StatsFlyoutPanel {
         let picker = TimeRangePillControl(
             titles: ranges.map(\.label),
             selectedIndex: ranges.firstIndex(of: batteryRange) ?? 2)
-        picker.onSelectIndex = { [weak self] idx in
-            guard let self, idx < ranges.count else { return }
-            self.batteryRange = ranges[idx]
-            self.rebuildContent(for: .battery, snapshot: self.lastSnapshot)
-            self.reposition(
-                anchorScreenRect: self.lastAnchorRectInScreen,
-                mainPanelFrame: self.lastMainPanelFrame)
-        }
-        addToCard(StatsRowFactory.makeCardTitle("Charge History", trailing: picker), in: histCard)
-
         let chart = BatteryChargeChartView()
         chart.heightAnchor.constraint(equalToConstant: 132).isActive = true
-        chart.update(
-            points: bat.history,
-            range: batteryRange,
-            livePercent: Double(bat.percent),
-            liveCharging: bat.isCharging,
-            liveExternal: bat.externalConnected
-        )
+        let applyBatteryChart: (BatteryChartRange) -> Void = { [weak self, weak chart] range in
+            guard let self, let chart else { return }
+            let latestBat = self.lastSnapshot.battery
+            chart.update(
+                points: latestBat.history,
+                range: range,
+                livePercent: Double(latestBat.percent),
+                liveCharging: latestBat.isCharging,
+                liveExternal: latestBat.externalConnected
+            )
+        }
+        picker.onSelectIndex = { [weak self] idx in
+            guard let self, idx < ranges.count else { return }
+            let nextRange = ranges[idx]
+            self.batteryRange = nextRange
+            applyBatteryChart(nextRange)
+        }
+        addToCard(StatsRowFactory.makeCardTitle("Charge History", trailing: picker), in: histCard)
+        applyBatteryChart(batteryRange)
         addToCard(chart, in: histCard)
         addFull(histCard)
 
@@ -257,30 +259,14 @@ final class StatsFlyoutPanel {
         }
         addFull(powerCard)
 
-        // 3. Clean Balanced Battery Health Card (horizontal meter + condition pill + cycles)
+        // 3. Clean Balanced Battery Health Card
         let healthCard = makeInsetCard()
         let healthColor = bat.healthPercent >= 85 ? StatsPalette.sage : StatsPalette.amber
-        let healthHead = NSStackView()
-        healthHead.orientation = .horizontal
-        healthHead.alignment = .centerY
-        healthHead.spacing = 7
-        let hTitle = NSTextField(labelWithString: "Battery Health")
-        hTitle.font = .systemFont(ofSize: 12, weight: .semibold)
-        hTitle.textColor = StatsInk.primary
-        let condBadge = StatusBadgePill(
-            text: bat.condition,
-            color: bat.condition == "Normal" ? StatsPalette.sage : StatsPalette.amber)
-        let hSpacer = NSView()
-        hSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
         let pctVal = NSTextField(
             labelWithString: bat.isPresent ? String(format: "%.0f%%", bat.healthPercent) : "AC")
         pctVal.font = .monospacedDigitSystemFont(ofSize: 13, weight: .semibold)
         pctVal.textColor = StatsInk.primary
-        healthHead.addArrangedSubview(hTitle)
-        healthHead.addArrangedSubview(condBadge)
-        healthHead.addArrangedSubview(hSpacer)
-        healthHead.addArrangedSubview(pctVal)
-        addToCard(healthHead, in: healthCard)
+        addToCard(StatsRowFactory.makeCardTitle("Battery Health", trailing: pctVal), in: healthCard)
 
         let healthBar = HorizontalMeterBar()
         healthBar.heightAnchor.constraint(equalToConstant: 5.5).isActive = true
@@ -341,15 +327,8 @@ final class StatsFlyoutPanel {
 
     private func buildSensorsAndGPUFlyout(_ snap: TelemetrySnapshot) {
         let s = snap.sensors
-        let thermalColor: NSColor = switch s.thermalSeverity {
-        case 3: StatsPalette.coral
-        case 2: StatsPalette.amber
-        case 1: StatsPalette.blue
-        default: StatsPalette.sage
-        }
         let tempCard = makeInsetCard()
-        let badge = StatusBadgePill(text: s.thermalStateTitle, color: thermalColor)
-        addToCard(StatsRowFactory.makeCardTitle("Temperatures", trailing: badge), in: tempCard)
+        addToCard(StatsRowFactory.makeCardTitle("Temperatures"), in: tempCard)
 
         if s.temperatures.isEmpty {
             addEmptyRow("Reading hardware sensors…", in: tempCard)
@@ -437,9 +416,7 @@ final class StatsFlyoutPanel {
     private func buildMemoryFlyout(_ snap: TelemetrySnapshot) {
         let mem = snap.memory
         let breakCard = makeInsetCard()
-        let pressureBadge = StatusBadgePill(
-            text: mem.pressureTitle, color: StatsPalette.pressureColor(mem.pressurePercent))
-        addToCard(StatsRowFactory.makeCardTitle("Memory", trailing: pressureBadge), in: breakCard)
+        addToCard(StatsRowFactory.makeCardTitle("Memory"), in: breakCard)
 
         let bar = HorizontalMeterBar()
         bar.heightAnchor.constraint(equalToConstant: 5.5).isActive = true
@@ -578,13 +555,32 @@ final class StatsFlyoutPanel {
         let picker = TimeRangePillControl(
             titles: ranges.map(\.label),
             selectedIndex: ranges.firstIndex(of: networkRange) ?? 0)
+        let chart = DualAreaSparklineView(
+            primaryColor: StatsPalette.blue,
+            secondaryColor: StatsPalette.coral,
+            formatter: { _, down, up in
+                "↓ \(TelemetryFormat.bytesPerSec(down)) · ↑ \(TelemetryFormat.bytesPerSec(up ?? 0))"
+            }
+        )
+        chart.heightAnchor.constraint(equalToConstant: 84).isActive = true
+        let applyNetworkChart: (StatsChartRange) -> Void = { [weak self, weak chart] range in
+            guard let self, let chart else { return }
+            let hist = self.lastSnapshot.network.history(for: range)
+            let peak = max(32_000, max(hist.down.max() ?? 0, hist.up.max() ?? 0) * 1.15)
+            chart.update(
+                primary: hist.down,
+                secondary: hist.up,
+                maxCeiling: peak,
+                ceilingLabel: TelemetryFormat.bytesPerSec(peak),
+                leftAxisLabel: range.startAxisLabel,
+                rightAxisLabel: "now"
+            )
+        }
         picker.onSelectIndex = { [weak self] idx in
             guard let self, idx < ranges.count else { return }
-            self.networkRange = ranges[idx]
-            self.rebuildContent(for: .network, snapshot: self.lastSnapshot)
-            self.reposition(
-                anchorScreenRect: self.lastAnchorRectInScreen,
-                mainPanelFrame: self.lastMainPanelFrame)
+            let nextRange = ranges[idx]
+            self.networkRange = nextRange
+            applyNetworkChart(nextRange)
         }
         addToCard(StatsRowFactory.makeCardTitle("Bandwidth", trailing: picker), in: bwCard)
 
@@ -598,28 +594,11 @@ final class StatsFlyoutPanel {
             makeRateMetric(value: TelemetryFormat.bytesPerSec(net.bytesInPerSec), label: "Download", color: StatsPalette.blue))
         addToCard(rwRow, in: bwCard)
 
-        let hist = net.history(for: networkRange)
-        let peak = max(32_000, max(hist.down.max() ?? 0, hist.up.max() ?? 0) * 1.15)
-        let chart = DualAreaSparklineView(
-            primaryColor: StatsPalette.blue,
-            secondaryColor: StatsPalette.coral,
-            formatter: { _, down, up in
-                "↓ \(TelemetryFormat.compactRate(down)) · ↑ \(TelemetryFormat.compactRate(up ?? 0))"
-            }
-        )
-        chart.heightAnchor.constraint(equalToConstant: 84).isActive = true
-        chart.update(
-            primary: hist.down,
-            secondary: hist.up,
-            maxCeiling: peak,
-            ceilingLabel: TelemetryFormat.compactRate(peak),
-            leftAxisLabel: networkRange.startAxisLabel,
-            rightAxisLabel: "now"
-        )
+        applyNetworkChart(networkRange)
         addToCard(chart, in: bwCard)
         addFull(bwCard)
 
-        // 2. Practical Wi-Fi Quality Card (Visual Signal Bars + Plain-English Grade + SNR)
+        // 2. Wi-Fi Signal Strength (0–10 score + 4 signal bars + RSSI/SNR)
         if let rssi = net.wifiRSSI {
             let wifiCard = makeInsetCard()
             let quality = TelemetryMath.wifiQuality(rssi: rssi, noise: net.wifiNoise)
@@ -631,7 +610,7 @@ final class StatsFlyoutPanel {
             trailing.spacing = 6
             let bars = WiFiSignalBarsView()
             bars.update(bars: quality.bars, color: qColor)
-            let badge = StatusBadgePill(text: quality.grade.rawValue, color: qColor)
+            let badge = StatusBadgePill(text: "\(quality.scoreOutOf10)/10", color: qColor)
             trailing.addArrangedSubview(bars)
             trailing.addArrangedSubview(badge)
 

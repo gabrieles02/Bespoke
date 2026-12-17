@@ -74,6 +74,7 @@ struct WiFiQuality: Equatable, Sendable {
 
     var grade: Grade
     var bars: Int  // 1...4
+    var scoreOutOf10: Int  // 0...10
     var snrDb: Int?
 }
 
@@ -393,7 +394,7 @@ enum TelemetryMath {
         return mins == 1 ? "1 minute" : "\(mins) minutes"
     }
 
-    /// Translates raw Wi-Fi RSSI / Noise dBm into a practical quality grade, 1–4 signal bars, and SNR.
+    /// Translates raw Wi-Fi RSSI / Noise dBm into a quality grade, 1–4 signal bars, 0–10 strength score, and SNR.
     static func wifiQuality(rssi: Int, noise: Int?) -> WiFiQuality {
         let snr: Int? = noise.flatMap { n in (n < 0 && rssi > n) ? (rssi - n) : nil }
         let effectiveScore: Int
@@ -415,7 +416,17 @@ enum TelemetryMath {
         case 2: .fair
         default: .weak
         }
-        return WiFiQuality(grade: grade, bars: effectiveScore, snrDb: snr)
+        // Map RSSI (-90 dBm -> 0, -45 dBm -> 10) blended with SNR (5 dB -> 0, 40 dB -> 10) onto 0...10
+        let rssiNorm = max(0.0, min(10.0, Double(rssi + 90) / 4.5))
+        let blended: Double
+        if let snr {
+            let snrNorm = max(0.0, min(10.0, Double(snr - 5) / 3.5))
+            blended = 0.6 * rssiNorm + 0.4 * snrNorm
+        } else {
+            blended = rssiNorm
+        }
+        let score10 = max(0, min(10, Int(blended.rounded())))
+        return WiFiQuality(grade: grade, bars: effectiveScore, scoreOutOf10: score10, snrDb: snr)
     }
 
     /// Filters persisted battery history points to a chosen timeframe (`1h`, `6h`, `24h`, `7d`).
@@ -2219,13 +2230,13 @@ enum TelemetryFormat {
 
     static func compactRate(_ value: Double) -> String {
         if value >= 1_000_000_000 {
-            return String(format: "%.1fG", value / 1_000_000_000)
+            return String(format: "%.1f GB/s", value / 1_000_000_000)
         } else if value >= 1_000_000 {
-            return String(format: "%.1fM", value / 1_000_000)
+            return String(format: "%.1f MB/s", value / 1_000_000)
         } else if value >= 1_000 {
-            return String(format: "%.0fK", value / 1_000)
+            return String(format: "%.0f KB/s", value / 1_000)
         } else if value >= 1 {
-            return String(format: "%.0fB", value)
+            return String(format: "%.0f B/s", value)
         } else {
             return "—"
         }

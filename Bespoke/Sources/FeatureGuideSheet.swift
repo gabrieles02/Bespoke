@@ -374,17 +374,17 @@ final class FeatureGuideSheetController {
             return [
                 Slide(
                     title: "Titlebar gestures",
-                    body: "Hover a window's titlebar and swipe with two fingers to maximize, snap halves, or double-tap to restore.",
+                    body: "Hover any window's titlebar and use two-finger swipes, pinches, or a double-tap. Assign any action you want to each gesture in the rows below.",
                     scene: .windowsTitlebarSwipes
                 ),
                 Slide(
                     title: "Custom modifiers",
-                    body: "Click + on any row to assign a modifier key like Shift, Option, or Control to that action or grid. Click the preview icon to toggle it off.",
+                    body: "Click + on any row to require a modifier key like Shift, Option, or Control for that gesture or grid. Click the preview icon to toggle it off.",
                     scene: .windowsGridsModifiers
                 ),
                 Slide(
-                    title: "Pinch and cancel timeout",
-                    body: "Pinch in to minimize or close, or hold still until the cancel timeout aborts. Type any timeout in seconds, or 0 for Off.",
+                    title: "Cancel timeout",
+                    body: "Hold your fingers still mid-gesture until the cancel timeout expires to abort without moving the window. Type any duration in seconds, or 0 for Off.",
                     scene: .windowsPinchCancel
                 ),
                 Slide(
@@ -407,7 +407,7 @@ final class FeatureGuideSheetController {
             return [
                 Slide(
                     title: "Menu bar styles",
-                    body: "Show Battery percentage, a small Bespoke icon, or hide it completely. Click the item to open System Stats.",
+                    body: "Show Battery percentage, a small Bespoke icon, or hide it completely. Hidden turns off all background stats polling.",
                     scene: .menuBarModes
                 ),
             ]

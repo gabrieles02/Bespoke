@@ -1154,9 +1154,9 @@ final class TimeRangePillControl: NSView {
     private let titles: [String]
     private var selectedIndex: Int
     private var segments: [SegmentLabel] = []
-    private let thumbLayer = CALayer()
+    private let thumbView = NSView()
     private let stack = NSStackView()
-    private var hasPositionedThumb = false
+    private var thumbConstraints: [NSLayoutConstraint] = []
 
     init(titles: [String], selectedIndex: Int = 0) {
         self.titles = titles
@@ -1167,13 +1167,11 @@ final class TimeRangePillControl: NSView {
         layer?.borderWidth = 1
         translatesAutoresizingMaskIntoConstraints = false
 
-        thumbLayer.cornerRadius = 9
-        thumbLayer.borderWidth = 0.5
-        thumbLayer.shadowColor = NSColor.black.cgColor
-        thumbLayer.shadowOpacity = 0.22
-        thumbLayer.shadowRadius = 2.5
-        thumbLayer.shadowOffset = CGSize(width: 0, height: -1)
-        layer?.addSublayer(thumbLayer)
+        thumbView.wantsLayer = true
+        thumbView.layer?.cornerRadius = 9
+        thumbView.layer?.borderWidth = 1
+        thumbView.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(thumbView)
 
         stack.orientation = .horizontal
         stack.alignment = .centerY
@@ -1199,24 +1197,22 @@ final class TimeRangePillControl: NSView {
             stack.bottomAnchor.constraint(equalTo: bottomAnchor),
             heightAnchor.constraint(equalToConstant: 22),
         ])
+        pinThumb(to: self.selectedIndex, animated: false)
         refreshColors()
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
 
-    override func layout() {
-        super.layout()
-        positionThumb(animated: false)
-        hasPositionedThumb = true
-    }
-
     func select(index: Int, notify: Bool = false) {
         guard index >= 0 && index < segments.count else { return }
         if selectedIndex != index {
             selectedIndex = index
             refreshColors()
-            positionThumb(animated: hasPositionedThumb && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
+            pinThumb(
+                to: index,
+                animated: window != nil && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+            )
             if notify { onSelectIndex?(index) }
         }
     }
@@ -1226,24 +1222,31 @@ final class TimeRangePillControl: NSView {
         refreshColors()
     }
 
-    private func positionThumb(animated: Bool) {
-        guard selectedIndex >= 0 && selectedIndex < segments.count else { return }
-        let seg = segments[selectedIndex]
-        let frame = convert(seg.bounds, from: seg)
-        guard frame.width > 0 && frame.height > 0 else { return }
+    private func pinThumb(to index: Int, animated: Bool) {
+        guard index >= 0 && index < segments.count else { return }
+        let seg = segments[index]
+        let nextConstraints = [
+            thumbView.leadingAnchor.constraint(equalTo: seg.leadingAnchor),
+            thumbView.trailingAnchor.constraint(equalTo: seg.trailingAnchor),
+            thumbView.topAnchor.constraint(equalTo: seg.topAnchor),
+            thumbView.bottomAnchor.constraint(equalTo: seg.bottomAnchor),
+        ]
+
         if animated {
-            CATransaction.begin()
-            CATransaction.setAnimationDuration(0.22)
-            CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0))
-            thumbLayer.frame = frame
-            thumbLayer.cornerRadius = frame.height / 2
-            CATransaction.commit()
+            layoutSubtreeIfNeeded()
+            NSLayoutConstraint.deactivate(thumbConstraints)
+            thumbConstraints = nextConstraints
+            NSLayoutConstraint.activate(thumbConstraints)
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.22
+                ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
+                ctx.allowsImplicitAnimation = true
+                layoutSubtreeIfNeeded()
+            }
         } else {
-            CATransaction.begin()
-            CATransaction.setDisableActions(true)
-            thumbLayer.frame = frame
-            thumbLayer.cornerRadius = frame.height / 2
-            CATransaction.commit()
+            NSLayoutConstraint.deactivate(thumbConstraints)
+            thumbConstraints = nextConstraints
+            NSLayoutConstraint.activate(thumbConstraints)
         }
     }
 
@@ -1251,18 +1254,17 @@ final class TimeRangePillControl: NSView {
         let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         effectiveAppearance.performAsCurrentDrawingAppearance {
             layer?.backgroundColor =
-                (isDark ? NSColor.black.withAlphaComponent(0.28) : NSColor.black.withAlphaComponent(0.06))
+                (isDark ? NSColor.black.withAlphaComponent(0.30) : NSColor.black.withAlphaComponent(0.07))
                 .cgColor
             layer?.borderColor =
-                (isDark ? NSColor.white.withAlphaComponent(0.10) : NSColor.black.withAlphaComponent(0.08))
+                (isDark ? NSColor.white.withAlphaComponent(0.11) : NSColor.black.withAlphaComponent(0.09))
                 .cgColor
-            thumbLayer.backgroundColor =
-                (isDark ? NSColor.white.withAlphaComponent(0.20) : NSColor.white.withAlphaComponent(0.95))
+            thumbView.layer?.backgroundColor =
+                (isDark ? NSColor.white.withAlphaComponent(0.24) : NSColor.white.withAlphaComponent(0.96))
                 .cgColor
-            thumbLayer.borderColor =
-                (isDark ? NSColor.white.withAlphaComponent(0.18) : NSColor.black.withAlphaComponent(0.08))
+            thumbView.layer?.borderColor =
+                (isDark ? NSColor.white.withAlphaComponent(0.28) : NSColor.black.withAlphaComponent(0.10))
                 .cgColor
-            thumbLayer.shadowOpacity = isDark ? 0.28 : 0.14
         }
         for (i, seg) in segments.enumerated() {
             seg.setSelected(i == selectedIndex)

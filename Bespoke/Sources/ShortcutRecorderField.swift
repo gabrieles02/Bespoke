@@ -22,6 +22,8 @@ final class ShortcutRecorderField: NSView {
     private var labelLeading: NSLayoutConstraint!
     private var labelTrailing: NSLayoutConstraint!
     private var labelCenterX: NSLayoutConstraint!
+    private var isHovered = false
+    private var tracking: NSTrackingArea?
 
     private let label: NSTextField = {
         let label = NSTextField(labelWithString: "Record")
@@ -68,6 +70,39 @@ final class ShortcutRecorderField: NSView {
     required init?(coder: NSCoder) { nil }
 
     override var acceptsFirstResponder: Bool { true }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        tracking = area
+    }
+
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        addCursorRect(bounds, cursor: .pointingHand)
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        isHovered = true
+        refresh()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        isHovered = false
+        refresh()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        refresh()
+    }
 
     override func mouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
@@ -128,7 +163,10 @@ final class ShortcutRecorderField: NSView {
             label.textColor = .secondaryLabelColor
         }
         let bound = shortcut != nil && !isRecording && !compact
-        ActionWellMetrics.paint(self, bound: bound, emphasized: isRecording || bound)
+        if !isRecording && !bound {
+            label.textColor = isHovered ? .labelColor : .secondaryLabelColor
+        }
+        ActionWellMetrics.paint(self, bound: bound, emphasized: isRecording || bound, hovered: isHovered)
         toolTip = compact ? "Record a keyboard shortcut" : nil
         setAccessibilityLabel(compact ? "Keyboard shortcut" : "Record keyboard shortcut")
     }

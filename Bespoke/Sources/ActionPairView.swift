@@ -17,22 +17,22 @@ enum ActionWellMetrics {
     }
 
     @MainActor
-    static func paint(_ view: NSView, bound: Bool, emphasized: Bool) {
+    static func paint(_ view: NSView, bound: Bool, emphasized: Bool, hovered: Bool = false) {
         let isDark = view.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         view.layer?.cornerRadius = cornerRadius
         view.layer?.borderWidth = 1
         view.layer?.backgroundColor =
             (bound
-                ? NSColor.controlAccentColor.withAlphaComponent(0.16)
+                ? NSColor.controlAccentColor.withAlphaComponent(hovered ? 0.24 : 0.16)
                 : (isDark
-                    ? NSColor.white.withAlphaComponent(0.08)
-                    : NSColor.black.withAlphaComponent(0.05))).cgColor
+                    ? NSColor.white.withAlphaComponent(hovered ? 0.14 : 0.08)
+                    : NSColor.black.withAlphaComponent(hovered ? 0.09 : 0.05))).cgColor
         view.layer?.borderColor =
             (emphasized || bound
-                ? NSColor.controlAccentColor.withAlphaComponent(0.85)
+                ? NSColor.controlAccentColor.withAlphaComponent(hovered ? 1.0 : 0.85)
                 : (isDark
-                    ? NSColor.white.withAlphaComponent(0.14)
-                    : NSColor.black.withAlphaComponent(0.11))).cgColor
+                    ? NSColor.white.withAlphaComponent(hovered ? 0.26 : 0.14)
+                    : NSColor.black.withAlphaComponent(hovered ? 0.20 : 0.11))).cgColor
     }
 }
 
@@ -58,6 +58,8 @@ final class ShortcutsWell: NSView {
     private var iconCenterX: NSLayoutConstraint!
     private var labelLeading: NSLayoutConstraint!
     private var labelTrailing: NSLayoutConstraint!
+    private var isHovered = false
+    private var tracking: NSTrackingArea?
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -92,6 +94,39 @@ final class ShortcutsWell: NSView {
     required init?(coder: NSCoder) { nil }
 
     override var acceptsFirstResponder: Bool { true }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        tracking = area
+    }
+
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        addCursorRect(bounds, cursor: .pointingHand)
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        isHovered = true
+        refresh()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        isHovered = false
+        refresh()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        refresh()
+    }
 
     override func mouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
@@ -134,7 +169,8 @@ final class ShortcutsWell: NSView {
             label.textColor = .secondaryLabelColor
         }
         let bound = shortcutName != nil && !isCompact
-        ActionWellMetrics.paint(self, bound: bound, emphasized: bound)
+        iconView.contentTintColor = isHovered ? .labelColor : .secondaryLabelColor
+        ActionWellMetrics.paint(self, bound: bound, emphasized: bound, hovered: isHovered)
         toolTip = isCompact ? "Run a Shortcuts.app shortcut" : shortcutName
         setAccessibilityValue(shortcutName)
     }

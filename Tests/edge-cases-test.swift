@@ -938,6 +938,12 @@ struct EdgeCases {
                 && qFair.grade == .fair && qFair.bars == 2
                 && qWeak.grade == .weak && qWeak.bars == 1,
             "L9 Wi-Fi signal/noise grades accurately into Excellent/Good/Fair/Weak")
+        let qDrop = TelemetryMath.wifiQuality(rssi: -90, noise: -92)
+        expect(
+            qExc.scoreOutOf10 >= 9 && qGood.scoreOutOf10 >= 5 && qGood.scoreOutOf10 <= 7
+                && qFair.scoreOutOf10 >= 3 && qFair.scoreOutOf10 <= 5
+                && qWeak.scoreOutOf10 <= 2 && qDrop.scoreOutOf10 == 0,
+            "L9b Wi-Fi 0-10 signal strength score scales monotonically from strong to near-drop")
 
         let nowTs: TimeInterval = 1_000_000
         let pts: [BatteryHistoryPoint] = [
