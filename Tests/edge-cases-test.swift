@@ -985,9 +985,9 @@ struct EdgeCases {
         expect(reloaded.autoCheckUpdates == false, "M7 auto-check updates off survives reload")
 
         expect(reloaded.showChangelogAfterUpdate == true, "M8 show changelog after update defaults on")
-        _ = reloaded.handleAppVersionTransition(currentVersion: "1.0")
-        let shouldShow = reloaded.handleAppVersionTransition(currentVersion: "1.1")
-        expect(shouldShow == true, "M9 upgrading from 1.0 to 1.1 triggers changelog popup")
+        _ = reloaded.handleAppVersionTransition(currentVersion: "1.1")
+        let shouldShow = reloaded.handleAppVersionTransition(currentVersion: "1.2")
+        expect(shouldShow == true, "M9 upgrading from 1.1 to 1.2 triggers changelog popup")
         expect(reloaded.unseenFeatureSectionRawValues.contains(6), "M10 Stats section gets new-feature dot")
         expect(
             reloaded.isFeatureRowNew("stats.onlineNetworkTools", inSectionRawValue: 6),
@@ -1002,7 +1002,7 @@ struct EdgeCases {
             !reloaded.isFeatureRowNew("stats.onlineNetworkTools", inSectionRawValue: 6),
             "M11c leaving the page clears in-page row dot")
         reloaded.setShowChangelogAfterUpdate(false)
-        let optOut = reloaded.handleAppVersionTransition(currentVersion: "1.2")
+        let optOut = reloaded.handleAppVersionTransition(currentVersion: "1.3")
         expect(optOut == false, "M12 opting out suppresses post-update changelog popup")
     }
 }

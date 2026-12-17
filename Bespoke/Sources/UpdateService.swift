@@ -79,7 +79,7 @@ final class UpdateService {
     private var observers: [UUID: () -> Void] = [:]
 
     var currentVersion: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.1"
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.2"
     }
 
     var feedbackURL: URL {
@@ -359,6 +359,26 @@ final class UpdateService {
     /// Bundled release notes shown immediately offline or before the first GitHub fetch completes.
     static let bundledFallbackReleases: [ReleaseNote] = [
         ReleaseNote(
+            tagName: "v1.2",
+            version: "1.2",
+            title: "Bespoke 1.2",
+            publishedDate: nil,
+            body: """
+            ## New
+            - Offline-first Stats toggle under Network & Ping for live ping, public IP lookup, and on-demand speed tests (with hover info details)
+            - Per-row "What's New" accent dots in the left margin after updates
+
+            ## Improvements
+            - Component-specific thermal color scales (CPU die, SSD NAND, battery), 0-10 Wi-Fi signal scale, Bluetooth accessory battery scale, SSD storage usage scale, and progressive Memory Pressure ring gradient
+            - Wi-Fi status dot in the main Stats popover now reflects overall 0-10 signal quality
+            - Semi-opaque nested Stats cards for crisp readability over light wallpapers while keeping the outer Liquid Glass shell translucent
+            - Vibrant General footer version badge (`Bespoke v1.2`) over light and dark backgrounds
+            - Deep battery, CPU, and memory optimizations across telemetry, event taps, multitouch, hover focus, display brightness, and feature guides (0.0% idle CPU, 0 memory leaks)
+            """,
+            htmlURL: "https://github.com/\(repoOwner)/\(repoName)/releases/tag/v1.2",
+            downloadURL: nil
+        ),
+        ReleaseNote(
             tagName: "v1.1",
             version: "1.1",
             title: "Bespoke 1.1",
@@ -369,15 +389,11 @@ final class UpdateService {
             - Built-in Changelog powered by GitHub Releases
             - Send Feedback shortcut to open a prefilled GitHub issue
             - Interactive feature guides with animated wireframe previews on every page
-            - Offline-first Stats toggle for live ping, public IP lookup, and speed tests
-            - Per-row "What's New" accent dots after updates
 
             ## Improvements
-            - Component-specific thermal scales (CPU die, SSD NAND, battery), 0-10 Wi-Fi strength scale, Bluetooth battery scale, SSD usage scale, and progressive Memory Pressure ring gradient
-            - Semi-opaque nested Stats cards for readability over bright backgrounds
             - Pill-shaped buttons, dropdowns, modifier chips, and editable time inputs
             - Static 640x640 settings window layout with larger section labels and confirmation sheet before resetting Windows gestures
-            - Major battery, CPU, and memory optimizations across telemetry, event taps, multitouch, hover focus, display brightness, and feature guides
+            - Cleaned up open-source build config with ad-hoc signing by default
             """,
             htmlURL: "https://github.com/\(repoOwner)/\(repoName)/releases/tag/v1.1",
             downloadURL: nil

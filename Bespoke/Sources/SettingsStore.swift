@@ -23,7 +23,7 @@ final class SettingsStore {
     /// Maps each release version to `(sectionRawValue, rowFeatureID)` entries added in that release.
     /// Raw values mirror `SettingsSection` (`0: general, 1: keyboard, 2: trackpad, 3: windows, 4: display, 5: menuBar, 6: stats`).
     static let newFeatureItemsByVersion: [String: [(section: Int, rowID: String)]] = [
-        "1.1": [(6, "stats.onlineNetworkTools")],
+        "1.2": [(6, "stats.onlineNetworkTools")],
     ]
 
     /// Fired after any assignment changes so the engine can re-apply that key.
