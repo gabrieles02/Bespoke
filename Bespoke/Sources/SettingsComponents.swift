@@ -341,7 +341,7 @@ final class ModifierKeyPill: NSView {
         if let tracking { removeTrackingArea(tracking) }
         let area = NSTrackingArea(
             rect: bounds,
-            options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect],
+            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
             owner: self,
             userInfo: nil
         )
@@ -739,7 +739,7 @@ final class NumericPillInput: NSView, NSTextFieldDelegate {
         if let tracking { removeTrackingArea(tracking) }
         let area = NSTrackingArea(
             rect: bounds,
-            options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect],
+            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
             owner: self,
             userInfo: nil
         )
@@ -1200,7 +1200,7 @@ final class SwishIconToggleButton: NSView {
         if let tracking { removeTrackingArea(tracking) }
         let area = NSTrackingArea(
             rect: bounds,
-            options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect],
+            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
             owner: self,
             userInfo: nil
         )
@@ -1570,7 +1570,7 @@ final class ActionPillButton: NSView {
         if let tracking { removeTrackingArea(tracking) }
         let area = NSTrackingArea(
             rect: bounds,
-            options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect],
+            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
             owner: self,
             userInfo: nil
         )
@@ -1761,8 +1761,10 @@ final class SidebarRowButton: NSView {
     let section: SettingsSection
     var onSelect: ((SettingsSection) -> Void)?
     var isSelected = false { didSet { paint() } }
+    var showsBadgeDot = false { didSet { badgeDot.isHidden = !showsBadgeDot } }
 
     private let titleLabel = NSTextField(labelWithString: "")
+    private let badgeDot = NSView()
 
     init(section: SettingsSection) {
         self.section = section
@@ -1783,12 +1785,23 @@ final class SidebarRowButton: NSView {
         row.translatesAutoresizingMaskIntoConstraints = false
         addSubview(row)
 
+        badgeDot.wantsLayer = true
+        badgeDot.layer?.cornerRadius = 3.5
+        badgeDot.layer?.backgroundColor = NSColor.controlAccentColor.cgColor
+        badgeDot.isHidden = true
+        badgeDot.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(badgeDot)
+
         translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
             heightAnchor.constraint(equalToConstant: 32),
             row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
-            row.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -8),
+            row.trailingAnchor.constraint(lessThanOrEqualTo: badgeDot.leadingAnchor, constant: -6),
             row.centerYAnchor.constraint(equalTo: centerYAnchor),
+            badgeDot.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+            badgeDot.centerYAnchor.constraint(equalTo: centerYAnchor),
+            badgeDot.widthAnchor.constraint(equalToConstant: 7),
+            badgeDot.heightAnchor.constraint(equalToConstant: 7),
         ])
         paint()
     }
@@ -1948,7 +1961,7 @@ final class SubtlePillButton: NSView {
         if let tracking { removeTrackingArea(tracking) }
         let area = NSTrackingArea(
             rect: bounds,
-            options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect],
+            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
             owner: self,
             userInfo: nil
         )
@@ -2230,5 +2243,204 @@ final class ConfirmationSheetController {
             clickOutsideMonitor = nil
         }
         sheetWindow = nil
+    }
+}
+
+// MARK: - Floating Bottom-Center Update Toast (Transient or Persistent Hover-to-Expand)
+
+@MainActor
+final class SettingsToastView: NSView {
+    private let backdrop = TranslucentBackdropView(
+        material: .hudWindow,
+        darkTintAlpha: 0.24,
+        lightTintAlpha: 0.36,
+        state: .active
+    )
+    private let dotView = NSView()
+    private let iconView = NSImageView()
+    private let label = NSTextField(labelWithString: "")
+    private let actionButton = SubtlePillButton(title: "Install Update", role: .prominent)
+    private let stack = NSStackView()
+
+    private var isPersistentUpdate = false
+    private var isHovered = false
+    private var onInstallAction: (() -> Void)?
+    private var tracking: NSTrackingArea?
+    private var dismissWorkItem: DispatchWorkItem?
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.cornerRadius = 17
+        layer?.masksToBounds = true
+        layer?.borderWidth = 1
+        translatesAutoresizingMaskIntoConstraints = false
+        isHidden = true
+        alphaValue = 0
+
+        backdrop.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(backdrop)
+
+        dotView.wantsLayer = true
+        dotView.layer?.cornerRadius = 3.5
+        dotView.layer?.backgroundColor = NSColor.controlAccentColor.cgColor
+        dotView.translatesAutoresizingMaskIntoConstraints = false
+        dotView.widthAnchor.constraint(equalToConstant: 7).isActive = true
+        dotView.heightAnchor.constraint(equalToConstant: 7).isActive = true
+
+        iconView.imageScaling = .scaleProportionallyDown
+        iconView.translatesAutoresizingMaskIntoConstraints = false
+        iconView.widthAnchor.constraint(equalToConstant: 14).isActive = true
+        iconView.heightAnchor.constraint(equalToConstant: 14).isActive = true
+
+        label.font = .systemFont(ofSize: 12, weight: .medium)
+        label.textColor = .labelColor
+
+        actionButton.isHidden = true
+        actionButton.onClick = { [weak self] in self?.onInstallAction?() }
+
+        stack.orientation = .horizontal
+        stack.alignment = .centerY
+        stack.spacing = 8
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        stack.addArrangedSubview(dotView)
+        stack.addArrangedSubview(iconView)
+        stack.addArrangedSubview(label)
+        stack.addArrangedSubview(actionButton)
+        addSubview(stack)
+
+        NSLayoutConstraint.activate([
+            heightAnchor.constraint(equalToConstant: 34),
+            backdrop.leadingAnchor.constraint(equalTo: leadingAnchor),
+            backdrop.trailingAnchor.constraint(equalTo: trailingAnchor),
+            backdrop.topAnchor.constraint(equalTo: topAnchor),
+            backdrop.bottomAnchor.constraint(equalTo: bottomAnchor),
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 13),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -10),
+            stack.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
+        paintBorder()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
+
+    func showTransient(text: String, symbolName: String, tint: NSColor, duration: TimeInterval = 2.8) {
+        dismissWorkItem?.cancel()
+        isPersistentUpdate = false
+        onInstallAction = nil
+        dotView.isHidden = true
+        iconView.isHidden = false
+        let cfg = NSImage.SymbolConfiguration(pointSize: 12, weight: .semibold)
+        iconView.image = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)?
+            .withSymbolConfiguration(cfg)
+        iconView.contentTintColor = tint
+        label.stringValue = text
+        actionButton.isHidden = true
+        reveal()
+
+        let work = DispatchWorkItem { [weak self] in
+            self?.hide()
+        }
+        dismissWorkItem = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + duration, execute: work)
+    }
+
+    func showPersistentUpdate(text: String = "Update available", onInstall: @escaping () -> Void) {
+        dismissWorkItem?.cancel()
+        isPersistentUpdate = true
+        onInstallAction = onInstall
+        dotView.isHidden = false
+        iconView.isHidden = true
+        label.stringValue = text
+        actionButton.isHidden = !isHovered
+        reveal()
+    }
+
+    func showInstalling(text: String = "Installing update…") {
+        dismissWorkItem?.cancel()
+        isPersistentUpdate = false
+        onInstallAction = nil
+        dotView.isHidden = false
+        iconView.isHidden = true
+        label.stringValue = text
+        actionButton.isHidden = true
+        reveal()
+    }
+
+    func hide() {
+        dismissWorkItem?.cancel()
+        guard !isHidden else { return }
+        NSAnimationContext.runAnimationGroup({ ctx in
+            ctx.duration = 0.2
+            self.animator().alphaValue = 0
+        }, completionHandler: {
+            Task { @MainActor [weak self] in
+                guard let self, self.alphaValue < 0.05 else { return }
+                self.isHidden = true
+            }
+        })
+    }
+
+    private func reveal() {
+        paintBorder()
+        isHidden = false
+        NSAnimationContext.runAnimationGroup { ctx in
+            ctx.duration = 0.18
+            self.animator().alphaValue = 1
+        }
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        tracking = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        isHovered = true
+        guard isPersistentUpdate else { return }
+        setExpanded(true)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        isHovered = false
+        guard isPersistentUpdate else { return }
+        setExpanded(false)
+    }
+
+    private func setExpanded(_ expanded: Bool) {
+        let shouldHide = !expanded
+        guard actionButton.isHidden != shouldHide else { return }
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            actionButton.isHidden = shouldHide
+        } else {
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.18
+                ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
+                ctx.allowsImplicitAnimation = true
+                actionButton.isHidden = shouldHide
+                superview?.layoutSubtreeIfNeeded()
+            }
+        }
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        paintBorder()
+    }
+
+    private func paintBorder() {
+        let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        layer?.borderColor =
+            (isDark ? NSColor.white.withAlphaComponent(0.18) : NSColor.black.withAlphaComponent(0.14))
+            .cgColor
     }
 }

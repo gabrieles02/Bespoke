@@ -49,6 +49,7 @@ enum UpdateCheckState: Equatable {
     case checking
     case upToDate(String)
     case updateAvailable(ReleaseNote)
+    case installing(String)
     case failed(String)
 }
 
@@ -73,6 +74,7 @@ final class UpdateService {
             if state != oldValue { notifyObservers() }
         }
     }
+    private(set) var lastResultWasUserInitiated = false
     private(set) var releases: [ReleaseNote]
     private var observers: [UUID: () -> Void] = [:]
 
@@ -135,6 +137,8 @@ final class UpdateService {
 
     func checkForUpdates(userInitiated: Bool) async {
         if state == .checking { return }
+        if case .installing = state { return }
+        lastResultWasUserInitiated = userInitiated
         if userInitiated { state = .checking }
         do {
             let fetched = try await fetchReleasesFromGitHub()
@@ -153,7 +157,7 @@ final class UpdateService {
             }
         } catch {
             if userInitiated {
-                state = .failed("Could not reach GitHub")
+                state = .failed("Could not check for updates")
             }
         }
     }
@@ -175,6 +179,79 @@ final class UpdateService {
             return false
         } catch {
             return false
+        }
+    }
+
+    /// Downloads the release zip, replaces the installed app bundle, and relaunches Bespoke.
+    /// Falls back to opening the release download URL in the browser if direct install isn't possible.
+    func installUpdate(_ release: ReleaseNote) async {
+        guard let urlString = release.downloadURL,
+            urlString.hasSuffix(".zip"),
+            let zipURL = URL(string: urlString)
+        else {
+            openDownload(for: release)
+            return
+        }
+
+        state = .installing("Downloading \(release.tagName)…")
+        do {
+            let (tempFile, response) = try await URLSession.shared.download(from: zipURL)
+            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+                throw URLError(.badServerResponse)
+            }
+
+            state = .installing("Installing \(release.tagName)…")
+            let fm = FileManager.default
+            let workDir = fm.temporaryDirectory.appendingPathComponent("bespoke-update-\(UUID().uuidString)")
+            try fm.createDirectory(at: workDir, withIntermediateDirectories: true)
+            let localZip = workDir.appendingPathComponent("update.zip")
+            try fm.moveItem(at: tempFile, to: localZip)
+
+            let extractDir = workDir.appendingPathComponent("extracted")
+            try fm.createDirectory(at: extractDir, withIntermediateDirectories: true)
+
+            let unzipOk = await Task.detached(priority: .userInitiated) {
+                let proc = Process()
+                proc.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
+                proc.arguments = ["-x", "-k", localZip.path, extractDir.path]
+                try? proc.run()
+                proc.waitUntilExit()
+                return proc.terminationStatus == 0
+            }.value
+
+            let extractedApp = extractDir.appendingPathComponent("Bespoke.app")
+            guard unzipOk, fm.fileExists(atPath: extractedApp.path) else {
+                try? fm.removeItem(at: workDir)
+                openDownload(for: release)
+                state = .updateAvailable(release)
+                return
+            }
+
+            let targetPath = Bundle.main.bundlePath.hasSuffix(".app")
+                ? Bundle.main.bundlePath
+                : "/Applications/Bespoke.app"
+            let pid = ProcessInfo.processInfo.processIdentifier
+
+            let script = """
+            #!/bin/sh
+            while kill -0 \(pid) 2>/dev/null; do sleep 0.1; done
+            /usr/bin/xattr -cr "\(extractedApp.path)" 2>/dev/null || true
+            rm -rf "\(targetPath)"
+            cp -R "\(extractedApp.path)" "\(targetPath)"
+            rm -rf "\(workDir.path)"
+            open "\(targetPath)"
+            """
+            let scriptURL = workDir.appendingPathComponent("apply.sh")
+            try script.write(to: scriptURL, atomically: true, encoding: .utf8)
+
+            let helper = Process()
+            helper.executableURL = URL(fileURLWithPath: "/bin/sh")
+            helper.arguments = [scriptURL.path]
+            try helper.run()
+            NSApp.terminate(nil)
+        } catch {
+            openDownload(for: release)
+            state = .updateAvailable(release)
         }
     }
 

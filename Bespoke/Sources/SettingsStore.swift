@@ -15,6 +15,15 @@ final class SettingsStore {
     private static let edgeSliderConfigKey = "edgeSliderConfig"
     private static let statsConfigKey = "statsConfig"
     private static let autoCheckUpdatesKey = "autoCheckUpdates"
+    private static let showChangelogAfterUpdateKey = "showChangelogAfterUpdate"
+    private static let lastSeenAppVersionKey = "lastSeenAppVersion"
+    private static let unseenFeatureSectionsKey = "unseenFeatureSections"
+
+    /// Maps each release version to the sidebar section raw values that received new features.
+    /// Raw values mirror `SettingsSection` (`0: general, 1: keyboard, 2: trackpad, 3: windows, 4: display, 5: menuBar, 6: stats`).
+    static let newFeatureSectionRawValuesByVersion: [String: [Int]] = [
+        "1.1": [0, 3],
+    ]
 
     /// Fired after any assignment changes so the engine can re-apply that key.
     var onChange: ((FunctionRowKey) -> Void)?
@@ -52,6 +61,8 @@ final class SettingsStore {
     private(set) var edgeSliderConfig = EdgeSliderConfig()
     private(set) var statsConfig = StatsConfig()
     private(set) var autoCheckUpdates = true
+    private(set) var showChangelogAfterUpdate = true
+    private(set) var unseenFeatureSectionRawValues: Set<Int> = []
 
     init() {
         spotlight = Self.load(Self.spotlightKey, from: defaults)
@@ -84,12 +95,48 @@ final class SettingsStore {
         } else {
             autoCheckUpdates = defaults.bool(forKey: Self.autoCheckUpdatesKey)
         }
+        if defaults.object(forKey: Self.showChangelogAfterUpdateKey) == nil {
+            showChangelogAfterUpdate = true
+        } else {
+            showChangelogAfterUpdate = defaults.bool(forKey: Self.showChangelogAfterUpdateKey)
+        }
+        if let saved = defaults.array(forKey: Self.unseenFeatureSectionsKey) as? [Int] {
+            unseenFeatureSectionRawValues = Set(saved)
+        }
     }
 
     func setAutoCheckUpdates(_ enabled: Bool) {
         guard autoCheckUpdates != enabled else { return }
         autoCheckUpdates = enabled
         defaults.set(enabled, forKey: Self.autoCheckUpdatesKey)
+    }
+
+    func setShowChangelogAfterUpdate(_ enabled: Bool) {
+        guard showChangelogAfterUpdate != enabled else { return }
+        showChangelogAfterUpdate = enabled
+        defaults.set(enabled, forKey: Self.showChangelogAfterUpdateKey)
+    }
+
+    /// Detects an upgrade to a newer app version, marks new-feature sidebar dots, and returns
+    /// whether the Changelog sheet should pop up automatically.
+    @discardableResult
+    func handleAppVersionTransition(currentVersion: String) -> Bool {
+        let lastSeen = defaults.string(forKey: Self.lastSeenAppVersionKey)
+        if lastSeen == currentVersion {
+            return false
+        }
+        defaults.set(currentVersion, forKey: Self.lastSeenAppVersionKey)
+        if let newSections = Self.newFeatureSectionRawValuesByVersion[currentVersion], !newSections.isEmpty {
+            unseenFeatureSectionRawValues.formUnion(newSections)
+            defaults.set(Array(unseenFeatureSectionRawValues), forKey: Self.unseenFeatureSectionsKey)
+        }
+        guard let lastSeen else { return false }
+        return showChangelogAfterUpdate && lastSeen != currentVersion
+    }
+
+    func markFeatureSectionSeen(rawValue: Int) {
+        guard unseenFeatureSectionRawValues.remove(rawValue) != nil else { return }
+        defaults.set(Array(unseenFeatureSectionRawValues), forKey: Self.unseenFeatureSectionsKey)
     }
 
     func setSwishConfig(_ config: SwishConfig) {

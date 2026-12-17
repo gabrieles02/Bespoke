@@ -32,7 +32,8 @@ This is a personal project built for current macOS and Apple Silicon hardware, s
      ```sh
      xattr -cr /Applications/Bespoke.app
      ```
-4. Grant **Accessibility** permission when prompted so Bespoke can read function keys, trackpad gestures, and window frames.
+4. **Grant system permissions.** On macOS 27 and later, open **System Settings > Privacy & Security > System & App Protection Override** (or **Accessibility** on macOS 26), add `Bespoke.app`, and choose **Override System Protections**.
+   - **Why global access is required:** Choosing individual apps does not allow a global keyboard or trackpad event tap on macOS, so function-row remaps, Space switching, edge sliders, and titlebar gestures across all windows require **Override System Protections**. Bespoke is 100% open source and only connects to the network when checking GitHub Releases for updates or running the manual speed test.
 
 ## Building from source
 

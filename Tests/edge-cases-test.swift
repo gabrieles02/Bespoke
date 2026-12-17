@@ -201,7 +201,8 @@ struct EdgeCases {
             "hoverActivationEnabled", "hoverActivationDelayMs",
             "externalBrightnessEnabled",
             "glideSpeed", "swishConfig", "edgeSliderConfig", "statsConfig",
-            "autoCheckUpdates",
+            "autoCheckUpdates", "showChangelogAfterUpdate",
+            "lastSeenAppVersion", "unseenFeatureSections",
         ] {
             own.removeObject(forKey: key)
         }
@@ -972,5 +973,16 @@ struct EdgeCases {
         fresh.setAutoCheckUpdates(false)
         let reloaded = SettingsStore()
         expect(reloaded.autoCheckUpdates == false, "M7 auto-check updates off survives reload")
+
+        expect(reloaded.showChangelogAfterUpdate == true, "M8 show changelog after update defaults on")
+        _ = reloaded.handleAppVersionTransition(currentVersion: "1.0")
+        let shouldShow = reloaded.handleAppVersionTransition(currentVersion: "1.1")
+        expect(shouldShow == true, "M9 upgrading from 1.0 to 1.1 triggers changelog popup")
+        expect(reloaded.unseenFeatureSectionRawValues.contains(3), "M10 Windows section gets new-feature dot")
+        reloaded.markFeatureSectionSeen(rawValue: 3)
+        expect(!reloaded.unseenFeatureSectionRawValues.contains(3), "M11 visiting section clears its dot")
+        reloaded.setShowChangelogAfterUpdate(false)
+        let optOut = reloaded.handleAppVersionTransition(currentVersion: "1.2")
+        expect(optOut == false, "M12 opting out suppresses post-update changelog popup")
     }
 }

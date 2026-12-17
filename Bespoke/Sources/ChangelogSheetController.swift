@@ -3,6 +3,7 @@ import AppKit
 /// Frosted-glass in-app Changelog sheet populated from GitHub Releases (with cached/bundled fallback).
 @MainActor
 final class ChangelogSheetController {
+    private let store: SettingsStore
     private weak var hostWindow: NSWindow?
     private var sheetWindow: KeyableSheetWindow?
     private var keyMonitor: Any?
@@ -11,9 +12,10 @@ final class ChangelogSheetController {
     private let onDismiss: () -> Void
 
     private let listStack = NSStackView()
-    private let statusLabel = NSTextField(labelWithString: "")
+    private let autoShowCheckbox = NSButton(checkboxWithTitle: "Show after updates", target: nil, action: nil)
 
-    init(onDismiss: @escaping () -> Void) {
+    init(store: SettingsStore, onDismiss: @escaping () -> Void) {
+        self.store = store
         self.onDismiss = onDismiss
     }
 
@@ -33,14 +35,11 @@ final class ChangelogSheetController {
 
         buildContent(in: sheet)
         renderReleases(UpdateService.shared.releases)
-        statusLabel.stringValue = "Checking GitHub Releases…"
 
         Task { [weak self] in
             let loadedFromNetwork = await UpdateService.shared.refreshChangelog()
-            guard let self, self.sheetWindow != nil else { return }
+            guard let self, loadedFromNetwork, self.sheetWindow != nil else { return }
             self.renderReleases(UpdateService.shared.releases)
-            self.statusLabel.stringValue =
-                loadedFromNetwork ? "Synced with GitHub Releases" : "Showing local release notes"
         }
 
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
@@ -133,7 +132,15 @@ final class ChangelogSheetController {
         headerRight.spacing = 8
         headerRight.translatesAutoresizingMaskIntoConstraints = false
 
-        // Scrollable release list
+        // Opt-out checkbox neatly placed under header so the release notes get the full height below
+        autoShowCheckbox.controlSize = .small
+        autoShowCheckbox.font = .systemFont(ofSize: 11.5, weight: .regular)
+        autoShowCheckbox.state = store.showChangelogAfterUpdate ? .on : .off
+        autoShowCheckbox.target = self
+        autoShowCheckbox.action = #selector(toggleAutoShow)
+        autoShowCheckbox.translatesAutoresizingMaskIntoConstraints = false
+
+        // Scrollable release list filling the rest of the sheet
         let scroll = NSScrollView()
         scroll.drawsBackground = false
         scroll.borderType = .noBorder
@@ -148,40 +155,14 @@ final class ChangelogSheetController {
         listStack.orientation = .vertical
         listStack.alignment = .leading
         listStack.spacing = 12
-        listStack.edgeInsets = NSEdgeInsets(top: 4, left: 20, bottom: 16, right: 20)
+        listStack.edgeInsets = NSEdgeInsets(top: 4, left: 20, bottom: 20, right: 20)
         listStack.translatesAutoresizingMaskIntoConstraints = false
         doc.addSubview(listStack)
 
-        // Separate footer bar
-        let footerBar = NSView()
-        footerBar.wantsLayer = true
-        footerBar.layer?.backgroundColor =
-            (isDark ? NSColor.white.withAlphaComponent(0.03) : NSColor.black.withAlphaComponent(0.025))
-            .cgColor
-        footerBar.translatesAutoresizingMaskIntoConstraints = false
-
-        let footerDivider = NSView()
-        footerDivider.wantsLayer = true
-        footerDivider.layer?.backgroundColor =
-            (isDark ? NSColor.white.withAlphaComponent(0.09) : NSColor.black.withAlphaComponent(0.08))
-            .cgColor
-        footerDivider.translatesAutoresizingMaskIntoConstraints = false
-
-        statusLabel.font = .systemFont(ofSize: 11.5, weight: .regular)
-        statusLabel.textColor = .tertiaryLabelColor
-        statusLabel.translatesAutoresizingMaskIntoConstraints = false
-
-        let doneBtn = SubtlePillButton(title: "Done", role: .prominent)
-        doneBtn.onClick = { [weak self] in self?.dismiss() }
-
-        footerBar.addSubview(footerDivider)
-        footerBar.addSubview(statusLabel)
-        footerBar.addSubview(doneBtn)
-
         root.addSubview(titleLbl)
         root.addSubview(headerRight)
+        root.addSubview(autoShowCheckbox)
         root.addSubview(scroll)
-        root.addSubview(footerBar)
 
         NSLayoutConstraint.activate([
             titleLbl.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
@@ -190,10 +171,13 @@ final class ChangelogSheetController {
             headerRight.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -18),
             headerRight.centerYAnchor.constraint(equalTo: titleLbl.centerYAnchor),
 
+            autoShowCheckbox.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
+            autoShowCheckbox.topAnchor.constraint(equalTo: titleLbl.bottomAnchor, constant: 8),
+
             scroll.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             scroll.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            scroll.topAnchor.constraint(equalTo: titleLbl.bottomAnchor, constant: 14),
-            scroll.bottomAnchor.constraint(equalTo: footerBar.topAnchor),
+            scroll.topAnchor.constraint(equalTo: autoShowCheckbox.bottomAnchor, constant: 10),
+            scroll.bottomAnchor.constraint(equalTo: root.bottomAnchor),
 
             doc.leadingAnchor.constraint(equalTo: scroll.contentView.leadingAnchor),
             doc.trailingAnchor.constraint(equalTo: scroll.contentView.trailingAnchor),
@@ -203,23 +187,11 @@ final class ChangelogSheetController {
             listStack.trailingAnchor.constraint(equalTo: doc.trailingAnchor),
             listStack.topAnchor.constraint(equalTo: doc.topAnchor),
             listStack.bottomAnchor.constraint(equalTo: doc.bottomAnchor),
-
-            footerBar.leadingAnchor.constraint(equalTo: root.leadingAnchor),
-            footerBar.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            footerBar.bottomAnchor.constraint(equalTo: root.bottomAnchor),
-            footerBar.heightAnchor.constraint(equalToConstant: 52),
-
-            footerDivider.leadingAnchor.constraint(equalTo: footerBar.leadingAnchor),
-            footerDivider.trailingAnchor.constraint(equalTo: footerBar.trailingAnchor),
-            footerDivider.topAnchor.constraint(equalTo: footerBar.topAnchor),
-            footerDivider.heightAnchor.constraint(equalToConstant: 1),
-
-            statusLabel.leadingAnchor.constraint(equalTo: footerBar.leadingAnchor, constant: 20),
-            statusLabel.centerYAnchor.constraint(equalTo: footerBar.centerYAnchor),
-
-            doneBtn.trailingAnchor.constraint(equalTo: footerBar.trailingAnchor, constant: -18),
-            doneBtn.centerYAnchor.constraint(equalTo: footerBar.centerYAnchor),
         ])
+    }
+
+    @objc private func toggleAutoShow() {
+        store.setShowChangelogAfterUpdate(autoShowCheckbox.state == .on)
     }
 
     private func renderReleases(_ items: [ReleaseNote]) {
@@ -245,15 +217,15 @@ final class ChangelogSheetController {
             vStack.translatesAutoresizingMaskIntoConstraints = false
             content.addSubview(vStack)
 
-            // Release header row
+            // Release header row: clean `v1.1` label instead of `Bespoke 1.1`
             let header = NSStackView()
             header.orientation = .horizontal
             header.alignment = .centerY
             header.spacing = 7
             header.translatesAutoresizingMaskIntoConstraints = false
 
-            let versionLbl = NSTextField(labelWithString: item.title)
-            versionLbl.font = .systemFont(ofSize: 13.5, weight: .semibold)
+            let versionLbl = NSTextField(labelWithString: "v\(VersionComparator.normalized(item.version))")
+            versionLbl.font = .monospacedDigitSystemFont(ofSize: 13.5, weight: .semibold)
             versionLbl.textColor = .labelColor
             header.addArrangedSubview(versionLbl)
 

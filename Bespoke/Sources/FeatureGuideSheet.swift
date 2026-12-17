@@ -55,7 +55,7 @@ final class FeatureGuideSheetController {
     func present(over window: NSWindow) {
         self.hostWindow = window
         let sheet = KeyableSheetWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 472, height: 428),
+            contentRect: NSRect(x: 0, y: 0, width: 472, height: 398),
             styleMask: [.borderless],
             backing: .buffered,
             defer: false
@@ -332,12 +332,12 @@ final class FeatureGuideSheetController {
             return [
                 Slide(
                     title: "Runs in the background",
-                    body: "Bespoke has no Dock icon. Close this window whenever you are done and everything keeps running. Press Command-Space and type Bespoke to open settings again.",
+                    body: "No Dock icon. Close this window and Bespoke keeps running. Reopen settings anytime from Spotlight or the menu bar.",
                     scene: .generalSpotlight
                 ),
                 Slide(
-                    title: "Accessibility access",
-                    body: "macOS requires Accessibility permission before Bespoke can read function keys, trackpad gestures, or window frames. Turn it on in System Settings under Privacy and Security, and every feature starts working right away.",
+                    title: "System permissions",
+                    body: "Add Bespoke in System & App Protection Override and choose Override System Protections so global keys and gestures work in every app.",
                     scene: .generalAccessibility
                 ),
             ]
@@ -346,12 +346,12 @@ final class FeatureGuideSheetController {
             return [
                 Slide(
                     title: "Remap F4, F5, and F6",
-                    body: "Click Record next to Spotlight, Dictation, or Do Not Disturb, then press the shortcut you want instead. Right-click a bound pill or press Delete to put the key back to its default.",
+                    body: "Click Record next to a key and press a shortcut. Right-click a bound pill or press Delete to clear it.",
                     scene: .keyboardRemap
                 ),
                 Slide(
                     title: "Run Apple Shortcuts",
-                    body: "Click the Shortcuts button beside any function key to pick a workflow from Shortcuts.app. Pressing that key runs it directly without opening the Shortcuts window.",
+                    body: "Click the Shortcuts icon next to any key to run a workflow from Shortcuts.app.",
                     scene: .keyboardShortcuts
                 ),
             ]
@@ -359,13 +359,13 @@ final class FeatureGuideSheetController {
         case .trackpad:
             return [
                 Slide(
-                    title: "Faster Space switching",
-                    body: "Adjust how quickly macOS moves between Spaces on a three or four finger swipe. Native keeps Apple's default animation. Moving the slider left cuts the transition down to instant.",
+                    title: "Space switching speed",
+                    body: "Adjust how fast three or four finger swipes move between Spaces, from Native to Instant.",
                     scene: .trackpadSpaces
                 ),
                 Slide(
                     title: "Edge sliders",
-                    body: "Place one finger inside the left or right strip of your trackpad and slide up or down to change brightness or volume. Resting palms, corners, and touches right after typing are ignored.",
+                    body: "Slide one finger along the left or right trackpad edge to change brightness or volume. Palms and typing are ignored.",
                     scene: .trackpadEdgeSliders
                 ),
             ]
@@ -373,23 +373,23 @@ final class FeatureGuideSheetController {
         case .windows:
             return [
                 Slide(
-                    title: "Swipe on any titlebar",
-                    body: "Put your cursor over a window's titlebar and swipe with two fingers. Swipe up to maximize, left or right to snap to a half, or double-tap to restore its previous size. No click required.",
+                    title: "Titlebar gestures",
+                    body: "Hover a window's titlebar and swipe with two fingers to maximize, snap halves, or double-tap to restore.",
                     scene: .windowsTitlebarSwipes
                 ),
                 Slide(
-                    title: "Modifiers and grids",
-                    body: "Click any gesture's preview icon to turn it on or off. Click the plus pill next to a row and press a modifier key like Shift or Option to trigger grids like Thirds, Quarters, and Sixths.",
+                    title: "Custom modifiers",
+                    body: "Click + on any row to assign a modifier key like Shift, Option, or Control to that action or grid. Click the preview icon to toggle it off.",
                     scene: .windowsGridsModifiers
                 ),
                 Slide(
-                    title: "Pinch actions and cancel timeout",
-                    body: "Pinch in on a titlebar to minimize or close a window, or pinch twice to quit the app. If you start a gesture by mistake, hold your fingers still until the cancel timeout expires. Type a custom duration in seconds, or 0 to turn it off.",
+                    title: "Pinch and cancel timeout",
+                    body: "Pinch in to minimize or close, or hold still until the cancel timeout aborts. Type any timeout in seconds, or 0 for Off.",
                     scene: .windowsPinchCancel
                 ),
                 Slide(
                     title: "Focus on hover",
-                    body: "Turn on Activate window on hover to raise whichever window sits under your cursor. Drag the Delay slider or type an exact time in milliseconds so quick pointer movements do not steal focus.",
+                    body: "Raise any window by resting your cursor on it. Set an exact delay in milliseconds so quick movements do not steal focus.",
                     scene: .windowsHoverFocus
                 ),
             ]
@@ -397,8 +397,8 @@ final class FeatureGuideSheetController {
         case .display:
             return [
                 Slide(
-                    title: "Brightness on the display under your cursor",
-                    body: "Press your MacBook brightness keys and Bespoke adjusts whichever screen your cursor is on. Built-in displays use macOS as usual, and external monitors over USB-C or DisplayPort update directly over DDC/CI.",
+                    title: "External display brightness",
+                    body: "MacBook brightness keys control whichever screen your cursor is on, using DDC/CI for third-party monitors over USB-C or DisplayPort.",
                     scene: .displayExternalBrightness
                 ),
             ]
@@ -406,8 +406,8 @@ final class FeatureGuideSheetController {
         case .menuBar:
             return [
                 Slide(
-                    title: "Choose your menu bar style",
-                    body: "Pick Battery to show charge percentage and time remaining, Icon for a small Bespoke mark, or Hidden to keep your menu bar clear. Click the item anytime to open System Stats.",
+                    title: "Menu bar styles",
+                    body: "Show Battery percentage, a small Bespoke icon, or hide it completely. Click the item to open System Stats.",
                     scene: .menuBarModes
                 ),
             ]
@@ -415,8 +415,8 @@ final class FeatureGuideSheetController {
         case .stats:
             return [
                 Slide(
-                    title: "Live system stats",
-                    body: "Turn individual hardware modules on or off to decide what appears in the menu bar popover. Disabled modules stop polling completely so they use no background CPU.",
+                    title: "System Stats modules",
+                    body: "Choose which hardware modules appear in the menu bar popover. Disabled modules stop polling completely.",
                     scene: .statsPopover
                 ),
             ]
@@ -463,7 +463,7 @@ private final class ClickableDotView: NSView {
         if let tracking { removeTrackingArea(tracking) }
         let area = NSTrackingArea(
             rect: bounds.insetBy(dx: -3, dy: -4),
-            options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect],
+            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
             owner: self,
             userInfo: nil
         )
@@ -844,15 +844,15 @@ private final class WireframeStageView: NSView {
         }
     }
 
-    // MARK: - Scene 2: General — Accessibility Hub
+    // MARK: - Scene 2: General — System & App Protection Override
 
     private func drawGeneralAccessibility(ink: NSColor) {
         let t = phase.truncatingRemainder(dividingBy: 3.6)
         let granted = t > 1.0
         let toggleP = easeInOut(CGFloat((t - 0.85) / 0.35))
 
-        // Center card: Accessibility toggle
-        let card = NSRect(x: bounds.midX - 108, y: 26, width: 216, height: 44)
+        // Center card: System & App Protection Override
+        let card = NSRect(x: bounds.midX - 144, y: 24, width: 288, height: 48)
         drawPill(
             card,
             fill: ink.withAlphaComponent(0.07),
@@ -861,11 +861,18 @@ private final class WireframeStageView: NSView {
             radius: 12
         )
         drawCenteredText(
-            "Accessibility",
-            in: NSRect(x: card.minX + 12, y: card.minY, width: 112, height: card.height),
-            size: 12.5,
-            weight: .medium,
-            color: ink.withAlphaComponent(0.9)
+            "System & App Protection Override",
+            in: NSRect(x: card.minX + 12, y: card.minY + 6, width: 204, height: 18),
+            size: 11.5,
+            weight: .semibold,
+            color: ink.withAlphaComponent(0.92)
+        )
+        drawCenteredText(
+            granted ? "Bespoke · Allowed" : "Bespoke · Choose Override",
+            in: NSRect(x: card.minX + 12, y: card.minY + 25, width: 204, height: 15),
+            size: 10,
+            weight: .regular,
+            color: granted ? NSColor.systemGreen.withAlphaComponent(0.9) : ink.withAlphaComponent(0.52)
         )
 
         // Toggle pill
@@ -896,7 +903,6 @@ private final class WireframeStageView: NSView {
             let px = startX + CGFloat(i) * 92
             let pill = NSRect(x: px, y: pillY, width: pillW, height: 30)
             let lit = easeInOut(CGFloat((t - 1.15 - Double(i) * 0.14) / 0.3))
-            // Connector line
             let line = NSBezierPath()
             line.move(to: NSPoint(x: card.midX, y: card.maxY))
             line.line(to: NSPoint(x: pill.midX, y: pill.minY))
@@ -1191,39 +1197,71 @@ private final class WireframeStageView: NSView {
         drawStageCaption(badge, ink: ink)
     }
 
-    // MARK: - Scene 8: Windows — Grids & Modifiers
+    // MARK: - Scene 8: Windows — Custom Modifiers on Any Action or Grid
 
     private func drawWindowsGridsModifiers(ink: NSColor) {
-        let t = phase.truncatingRemainder(dividingBy: 4.5)
+        let t = phase.truncatingRemainder(dividingBy: 6.0)
         let screen = NSRect(x: 42, y: 12, width: bounds.width - 84, height: 152)
         drawPill(screen, fill: ink.withAlphaComponent(0.03), stroke: ink.withAlphaComponent(0.15), radius: 10)
-
         let inset = screen.insetBy(dx: 10, dy: 10)
-        let colW = (inset.width - 12) / 3
-        let activeCol = Int(t / 1.5) % 3
-        let actions: [SwishAction] = [.leftThird, .centerThird, .rightThird]
 
-        for col in 0..<3 {
-            let cell = NSRect(x: inset.minX + CGFloat(col) * (colW + 6), y: inset.minY, width: colW, height: inset.height)
-            let isHit = col == activeCol
-            drawPill(
-                cell,
-                fill: isHit ? accent.withAlphaComponent(0.20) : ink.withAlphaComponent(0.03),
-                stroke: isHit ? accent.withAlphaComponent(0.85) : ink.withAlphaComponent(0.14),
-                lineWidth: isHit ? 1.5 : 1,
-                radius: 8
+        if t < 2.0 {
+            // Example 1: Shift + Swipe up -> 80% Almost Maximize
+            let p = easeInOut(CGFloat((t - 0.3) / 0.6))
+            let startW = NSRect(x: inset.midX - 60, y: inset.midY - 32, width: 120, height: 64)
+            let almostMax = inset.insetBy(dx: inset.width * 0.10, dy: inset.height * 0.10)
+            let win = lerpRect(startW, almostMax, p)
+            drawMiniWindow(win, ink: ink, active: true, accentHighlight: true)
+            drawSwishMiniTooltip(
+                action: .almostMaximize,
+                centeredAt: NSPoint(x: win.midX, y: win.midY + 6),
+                alpha: 0.95
             )
-            if isHit {
-                drawMiniWindow(cell.insetBy(dx: 4, dy: 4), ink: ink, active: true, accentHighlight: true)
-                drawSwishMiniTooltip(
-                    action: actions[col],
-                    centeredAt: NSPoint(x: cell.midX, y: cell.midY + 6),
-                    alpha: 0.95
+            drawStageCaption("⇧ + Swipe up  ->  80% Max", ink: ink)
+        } else if t < 4.0 {
+            // Example 2: Option + Swipe -> Thirds grid
+            let colW = (inset.width - 12) / 3
+            let activeCol = (t < 3.0) ? 0 : 1
+            let actions: [SwishAction] = [.leftThird, .centerThird, .rightThird]
+            for col in 0..<3 {
+                let cell = NSRect(
+                    x: inset.minX + CGFloat(col) * (colW + 6),
+                    y: inset.minY,
+                    width: colW,
+                    height: inset.height
                 )
+                let isHit = col == activeCol
+                drawPill(
+                    cell,
+                    fill: isHit ? accent.withAlphaComponent(0.20) : ink.withAlphaComponent(0.03),
+                    stroke: isHit ? accent.withAlphaComponent(0.85) : ink.withAlphaComponent(0.14),
+                    lineWidth: isHit ? 1.5 : 1,
+                    radius: 8
+                )
+                if isHit {
+                    drawMiniWindow(cell.insetBy(dx: 4, dy: 4), ink: ink, active: true, accentHighlight: true)
+                    drawSwishMiniTooltip(
+                        action: actions[col],
+                        centeredAt: NSPoint(x: cell.midX, y: cell.midY + 6),
+                        alpha: 0.95
+                    )
+                }
             }
+            drawStageCaption("⌥ + Swipe  ->  Thirds grid", ink: ink)
+        } else {
+            // Example 3: Control + Swipe down -> Minimize
+            let p = easeInOut(CGFloat((t - 4.3) / 0.65))
+            let startW = NSRect(x: inset.midX - 72, y: inset.midY - 38, width: 144, height: 76)
+            let minW = NSRect(x: inset.midX - 34, y: inset.maxY - 32, width: 68, height: 28)
+            let win = lerpRect(startW, minW, p)
+            drawMiniWindow(win, ink: ink, active: true, accentHighlight: true)
+            drawSwishMiniTooltip(
+                action: .minimize,
+                centeredAt: NSPoint(x: inset.midX, y: inset.minY + 36),
+                alpha: 0.95
+            )
+            drawStageCaption("⌃ + Swipe down  ->  Minimize", ink: ink)
         }
-
-        drawStageCaption("Hold ⌥ + swipe  ->  Thirds grid", ink: ink)
     }
 
     // MARK: - Scene 9: Windows — Pinch & Cancel Timeout

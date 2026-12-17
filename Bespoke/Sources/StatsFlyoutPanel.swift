@@ -669,10 +669,7 @@ final class StatsFlyoutPanel {
 
         switch speedState {
         case .idle:
-            let hint = NSTextField(labelWithString: "Measure live download, upload, and latency.")
-            hint.font = .systemFont(ofSize: 10.5)
-            hint.textColor = StatsInk.muted
-            addToCard(hint, in: speedCard)
+            break
 
         case .testingDownload(let progress, let liveMbps):
             let status = liveMbps > 0
@@ -700,32 +697,30 @@ final class StatsFlyoutPanel {
             addToCard(bar, in: speedCard)
 
         case .completed(let result):
-            let verdictColor: NSColor = result.downloadMbps >= 50 ? StatsPalette.sage
-                : (result.downloadMbps >= 15 ? StatsPalette.blue : StatsPalette.amber)
+            let pingTxt = result.pingMs.map { "\($0) ms" } ?? "—"
             let resRow = NSStackView()
             resRow.orientation = .horizontal
             resRow.distribution = .fillEqually
             resRow.spacing = 6
             resRow.addArrangedSubview(
-                makeRateMetric(value: TelemetryFormat.mbps(result.downloadMbps), label: "Down", color: StatsPalette.blue))
+                makeRateMetric(
+                    value: TelemetryFormat.mbps(result.downloadMbps),
+                    label: "Down",
+                    color: StatsPalette.blue,
+                    fontSize: 12))
             resRow.addArrangedSubview(
-                makeRateMetric(value: TelemetryFormat.mbps(result.uploadMbps), label: "Up", color: StatsPalette.coral))
+                makeRateMetric(
+                    value: TelemetryFormat.mbps(result.uploadMbps),
+                    label: "Up",
+                    color: StatsPalette.coral,
+                    fontSize: 12))
+            resRow.addArrangedSubview(
+                makeRateMetric(
+                    value: pingTxt,
+                    label: "Ping",
+                    color: StatsPalette.sage,
+                    fontSize: 12))
             addToCard(resRow, in: speedCard)
-
-            let footerRow = NSStackView()
-            footerRow.orientation = .horizontal
-            footerRow.alignment = .centerY
-            let verdictPill = StatusBadgePill(text: result.verdict, color: verdictColor)
-            let sp = NSView()
-            sp.setContentHuggingPriority(.defaultLow, for: .horizontal)
-            let pingTxt = result.pingMs.map { "\($0) ms" } ?? "—"
-            let meta = NSTextField(labelWithString: "Ping \(pingTxt)")
-            meta.font = .monospacedDigitSystemFont(ofSize: 10.5, weight: .medium)
-            meta.textColor = StatsInk.secondary
-            footerRow.addArrangedSubview(verdictPill)
-            footerRow.addArrangedSubview(sp)
-            footerRow.addArrangedSubview(meta)
-            addToCard(footerRow, in: speedCard)
 
         case .failed(let msg):
             let errLbl = NSTextField(labelWithString: msg)
@@ -778,15 +773,18 @@ final class StatsFlyoutPanel {
         addToCard(lbl, in: card)
     }
 
-    private func makeRateMetric(value: String, label: String, color: NSColor) -> NSView {
+    private func makeRateMetric(
+        value: String, label: String, color: NSColor, fontSize: CGFloat = 13
+    ) -> NSView {
         let box = NSStackView()
         box.orientation = .vertical
         box.alignment = .centerX
         box.spacing = 2
 
         let v = NSTextField(labelWithString: value)
-        v.font = .monospacedDigitSystemFont(ofSize: 13, weight: .semibold)
+        v.font = .monospacedDigitSystemFont(ofSize: fontSize, weight: .semibold)
         v.textColor = StatsInk.primary
+        v.lineBreakMode = .byClipping
 
         let lbl = NSTextField(labelWithString: label)
         let row = StatsRowFactory.makeLegendDot(color: color, text: lbl)

@@ -1146,7 +1146,7 @@ final class BatteryChargeChartView: NSView {
     }
 }
 
-// MARK: - Translucent Segmented Time-Range Pill Control (`1m · 5m · 15m` / `1h · 6h · 24h · 7d`)
+// MARK: - Native Sliding Capsule Time-Range Control (`1m · 5m · 15m` / `1h · 6h · 24h · 7d`)
 
 @MainActor
 final class TimeRangePillControl: NSView {
@@ -1154,21 +1154,32 @@ final class TimeRangePillControl: NSView {
     private let titles: [String]
     private var selectedIndex: Int
     private var segments: [SegmentLabel] = []
+    private let thumbLayer = CALayer()
+    private let stack = NSStackView()
+    private var hasPositionedThumb = false
 
     init(titles: [String], selectedIndex: Int = 0) {
         self.titles = titles
         self.selectedIndex = max(0, min(titles.count - 1, selectedIndex))
         super.init(frame: .zero)
         wantsLayer = true
-        layer?.cornerRadius = 6
+        layer?.cornerRadius = 11
         layer?.borderWidth = 1
         translatesAutoresizingMaskIntoConstraints = false
 
-        let stack = NSStackView()
+        thumbLayer.cornerRadius = 9
+        thumbLayer.borderWidth = 0.5
+        thumbLayer.shadowColor = NSColor.black.cgColor
+        thumbLayer.shadowOpacity = 0.22
+        thumbLayer.shadowRadius = 2.5
+        thumbLayer.shadowOffset = CGSize(width: 0, height: -1)
+        layer?.addSublayer(thumbLayer)
+
         stack.orientation = .horizontal
         stack.alignment = .centerY
-        stack.spacing = 1
-        stack.edgeInsets = NSEdgeInsets(top: 1.5, left: 1.5, bottom: 1.5, right: 1.5)
+        stack.distribution = .fillEqually
+        stack.spacing = 0
+        stack.edgeInsets = NSEdgeInsets(top: 2, left: 2, bottom: 2, right: 2)
         stack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(stack)
 
@@ -1186,7 +1197,7 @@ final class TimeRangePillControl: NSView {
             stack.trailingAnchor.constraint(equalTo: trailingAnchor),
             stack.topAnchor.constraint(equalTo: topAnchor),
             stack.bottomAnchor.constraint(equalTo: bottomAnchor),
-            heightAnchor.constraint(equalToConstant: 20),
+            heightAnchor.constraint(equalToConstant: 22),
         ])
         refreshColors()
     }
@@ -1194,11 +1205,18 @@ final class TimeRangePillControl: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
 
+    override func layout() {
+        super.layout()
+        positionThumb(animated: false)
+        hasPositionedThumb = true
+    }
+
     func select(index: Int, notify: Bool = false) {
         guard index >= 0 && index < segments.count else { return }
         if selectedIndex != index {
             selectedIndex = index
             refreshColors()
+            positionThumb(animated: hasPositionedThumb && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
             if notify { onSelectIndex?(index) }
         }
     }
@@ -1208,10 +1226,43 @@ final class TimeRangePillControl: NSView {
         refreshColors()
     }
 
+    private func positionThumb(animated: Bool) {
+        guard selectedIndex >= 0 && selectedIndex < segments.count else { return }
+        let seg = segments[selectedIndex]
+        let frame = convert(seg.bounds, from: seg)
+        guard frame.width > 0 && frame.height > 0 else { return }
+        if animated {
+            CATransaction.begin()
+            CATransaction.setAnimationDuration(0.22)
+            CATransaction.setAnimationTimingFunction(CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0))
+            thumbLayer.frame = frame
+            thumbLayer.cornerRadius = frame.height / 2
+            CATransaction.commit()
+        } else {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            thumbLayer.frame = frame
+            thumbLayer.cornerRadius = frame.height / 2
+            CATransaction.commit()
+        }
+    }
+
     private func refreshColors() {
+        let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            layer?.backgroundColor = StatsInk.wellFill.cgColor
-            layer?.borderColor = StatsInk.wellBorder.cgColor
+            layer?.backgroundColor =
+                (isDark ? NSColor.black.withAlphaComponent(0.28) : NSColor.black.withAlphaComponent(0.06))
+                .cgColor
+            layer?.borderColor =
+                (isDark ? NSColor.white.withAlphaComponent(0.10) : NSColor.black.withAlphaComponent(0.08))
+                .cgColor
+            thumbLayer.backgroundColor =
+                (isDark ? NSColor.white.withAlphaComponent(0.20) : NSColor.white.withAlphaComponent(0.95))
+                .cgColor
+            thumbLayer.borderColor =
+                (isDark ? NSColor.white.withAlphaComponent(0.18) : NSColor.black.withAlphaComponent(0.08))
+                .cgColor
+            thumbLayer.shadowOpacity = isDark ? 0.28 : 0.14
         }
         for (i, seg) in segments.enumerated() {
             seg.setSelected(i == selectedIndex)
@@ -1229,17 +1280,17 @@ final class TimeRangePillControl: NSView {
             self.label = NSTextField(labelWithString: title)
             super.init(frame: .zero)
             wantsLayer = true
-            layer?.cornerRadius = 4.5
             translatesAutoresizingMaskIntoConstraints = false
 
-            label.font = .monospacedDigitSystemFont(ofSize: 9.5, weight: .medium)
+            label.font = .monospacedDigitSystemFont(ofSize: 10, weight: .medium)
+            label.alignment = .center
             label.translatesAutoresizingMaskIntoConstraints = false
             addSubview(label)
             NSLayoutConstraint.activate([
-                label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
-                label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
+                label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 7),
+                label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -7),
                 label.centerYAnchor.constraint(equalTo: centerYAnchor),
-                heightAnchor.constraint(equalToConstant: 17),
+                heightAnchor.constraint(equalToConstant: 18),
             ])
         }
 
@@ -1289,19 +1340,14 @@ final class TimeRangePillControl: NSView {
         }
 
         private func paint() {
-            let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
             if isSelected {
-                layer?.backgroundColor =
-                    (isDark ? NSColor.white.withAlphaComponent(0.20) : NSColor.white.withAlphaComponent(0.92))
-                    .cgColor
+                label.font = .monospacedDigitSystemFont(ofSize: 10, weight: .semibold)
                 label.textColor = StatsInk.primary
             } else if isHovered {
-                layer?.backgroundColor =
-                    (isDark ? NSColor.white.withAlphaComponent(0.10) : NSColor.black.withAlphaComponent(0.08))
-                    .cgColor
-                label.textColor = StatsInk.primary
+                label.font = .monospacedDigitSystemFont(ofSize: 10, weight: .medium)
+                label.textColor = StatsInk.primary.withAlphaComponent(0.9)
             } else {
-                layer?.backgroundColor = NSColor.clear.cgColor
+                label.font = .monospacedDigitSystemFont(ofSize: 10, weight: .medium)
                 label.textColor = StatsInk.secondary
             }
         }

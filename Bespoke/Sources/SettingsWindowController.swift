@@ -12,6 +12,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     private let detailHeaderContainer = NSView()
     private let detailScroll = NSScrollView()
     private let detailDocument = FlippedClipContentView()
+    private let toastView = SettingsToastView()
 
     // Live-updated controls
     private var pairs: [FunctionRowKey: ActionPairView] = [:]
@@ -22,11 +23,10 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     private var activeGuideSheet: FeatureGuideSheetController?
     private var activeConfirmSheet: ConfirmationSheetController?
     private var activeChangelogSheet: ChangelogSheetController?
-    private var updateStatusLabel: NSTextField?
-    private var updateActionStack: NSStackView?
     private var updateObserverID: UUID?
     private var accessObserverID: UUID?
     private var hasBuiltInitialPane = false
+    private var lastToastState: UpdateCheckState = .idle
 
     private static let cancelTimeoutStops: [Double] = [0.0, 1.0, 1.25, 1.5, 1.75, 2.0, 2.25, 2.5]
 
@@ -77,11 +77,22 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         }
         if updateObserverID == nil {
             updateObserverID = UpdateService.shared.addObserver { [weak self] in
-                self?.refreshUpdateControls()
+                self?.refreshUpdateControls(allowTransientToast: true)
             }
         }
         refreshAccessControls()
-        refreshUpdateControls()
+        refreshUpdateControls(allowTransientToast: false)
+        refreshSidebarBadges()
+
+        if store.handleAppVersionTransition(currentVersion: UpdateService.shared.currentVersion) {
+            refreshSidebarBadges()
+            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(250)) { [weak self] in
+                guard let self, self.window?.isVisible == true, self.activeChangelogSheet == nil else {
+                    return
+                }
+                self.openChangelog()
+            }
+        }
     }
 
     func windowDidBecomeKey(_ notification: Notification) {
@@ -220,6 +231,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         detailDocument.translatesAutoresizingMaskIntoConstraints = false
         detailScroll.documentView = detailDocument
         host.addSubview(detailScroll)
+        host.addSubview(toastView)
 
         NSLayoutConstraint.activate([
             detailHeaderContainer.leadingAnchor.constraint(equalTo: host.leadingAnchor),
@@ -235,15 +247,20 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             detailDocument.leadingAnchor.constraint(equalTo: detailScroll.contentView.leadingAnchor),
             detailDocument.trailingAnchor.constraint(equalTo: detailScroll.contentView.trailingAnchor),
             detailDocument.topAnchor.constraint(equalTo: detailScroll.contentView.topAnchor),
+
+            toastView.centerXAnchor.constraint(equalTo: host.centerXAnchor),
+            toastView.bottomAnchor.constraint(equalTo: host.bottomAnchor, constant: -16),
         ])
     }
 
     private func selectSection(_ section: SettingsSection) {
         cancelRecordings()
         activeSection = section
+        store.markFeatureSectionSeen(rawValue: section.rawValue)
         for (s, btn) in sidebarButtons {
             btn.isSelected = (s == section)
         }
+        refreshSidebarBadges()
         rebuildCurrentPane()
     }
 
@@ -303,8 +320,6 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         accessImage = nil
         accessText = nil
         accessButton = nil
-        updateStatusLabel = nil
-        updateActionStack = nil
         for sub in detailDocument.subviews { sub.removeFromSuperview() }
 
         let page = NSStackView()
@@ -408,19 +423,33 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         )
         addCard(aboutCard, to: page)
 
-        // Quiet cohesive footer with Bespoke glyph, version, and matching Quit pill
+        // Footer with high-contrast Bespoke mark + version aligned cleanly with Quit Bespoke
         let footer = NSView()
         footer.translatesAutoresizingMaskIntoConstraints = false
 
-        let glyph = NSImageView(image: BespokeGlyphs.appIconTemplate(size: 14))
-        glyph.contentTintColor = .tertiaryLabelColor
+        let glyph = NSImageView(image: BespokeGlyphs.appIconTemplate(size: 16))
+        glyph.contentTintColor = .secondaryLabelColor
         glyph.imageScaling = .scaleProportionallyDown
         glyph.translatesAutoresizingMaskIntoConstraints = false
 
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.1"
-        let versionLbl = NSTextField(labelWithString: "Bespoke \(version)")
-        versionLbl.font = .monospacedDigitSystemFont(ofSize: 11.5, weight: .regular)
-        versionLbl.textColor = .tertiaryLabelColor
+        let versionStr = NSMutableAttributedString(
+            string: "Bespoke ",
+            attributes: [
+                .font: NSFont.systemFont(ofSize: 13, weight: .medium),
+                .foregroundColor: NSColor.labelColor.withAlphaComponent(0.86),
+            ]
+        )
+        versionStr.append(
+            NSAttributedString(
+                string: version,
+                attributes: [
+                    .font: NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .regular),
+                    .foregroundColor: NSColor.secondaryLabelColor,
+                ]
+            )
+        )
+        let versionLbl = NSTextField(labelWithAttributedString: versionStr)
 
         let leftStack = NSStackView(views: [glyph, versionLbl])
         leftStack.orientation = .horizontal
@@ -435,12 +464,12 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         footer.addSubview(quitPill)
 
         NSLayoutConstraint.activate([
-            glyph.widthAnchor.constraint(equalToConstant: 14),
-            glyph.heightAnchor.constraint(equalToConstant: 14),
+            glyph.widthAnchor.constraint(equalToConstant: 16),
+            glyph.heightAnchor.constraint(equalToConstant: 16),
             leftStack.leadingAnchor.constraint(equalTo: footer.leadingAnchor, constant: 4),
-            leftStack.centerYAnchor.constraint(equalTo: footer.centerYAnchor),
+            leftStack.centerYAnchor.constraint(equalTo: quitPill.centerYAnchor),
             quitPill.trailingAnchor.constraint(equalTo: footer.trailingAnchor),
-            quitPill.topAnchor.constraint(equalTo: footer.topAnchor, constant: 6),
+            quitPill.topAnchor.constraint(equalTo: footer.topAnchor, constant: 8),
             quitPill.bottomAnchor.constraint(equalTo: footer.bottomAnchor),
         ])
 
@@ -449,48 +478,17 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         footer.trailingAnchor.constraint(equalTo: page.trailingAnchor, constant: -20).isActive = true
 
         refreshAccessControls()
-        refreshUpdateControls()
+        refreshUpdateControls(allowTransientToast: false)
     }
 
     private func makeCheckUpdatesRow() -> NSView {
-        let container = NSView()
-        let row = NSStackView()
-        row.orientation = .horizontal
-        row.alignment = .centerY
-        row.spacing = 10
-        row.translatesAutoresizingMaskIntoConstraints = false
-        container.addSubview(row)
-
-        let title = NSTextField(labelWithString: "Check for updates")
-        title.font = .systemFont(ofSize: 13)
-        title.textColor = .labelColor
-        row.addArrangedSubview(title)
-
-        let spacer = NSView()
-        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        row.addArrangedSubview(spacer)
-
-        let status = NSTextField(labelWithString: "")
-        status.font = .systemFont(ofSize: 12, weight: .regular)
-        status.textColor = .secondaryLabelColor
-        status.isHidden = true
-        row.addArrangedSubview(status)
-        updateStatusLabel = status
-
-        let actions = NSStackView()
-        actions.orientation = .horizontal
-        actions.alignment = .centerY
-        actions.spacing = 6
-        row.addArrangedSubview(actions)
-        updateActionStack = actions
-
-        NSLayoutConstraint.activate([
-            row.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 14),
-            row.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -14),
-            row.topAnchor.constraint(equalTo: container.topAnchor, constant: 10),
-            row.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -10),
-        ])
-        return container
+        makeActionLinkRow(
+            title: "Check for updates",
+            buttonTitle: "Check Now",
+            symbolName: nil
+        ) {
+            Task { await UpdateService.shared.checkForUpdates(userInitiated: true) }
+        }
     }
 
     private func makeActionLinkRow(
@@ -1087,62 +1085,64 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         accessButton?.isHidden = trusted
     }
 
-    private func refreshUpdateControls() {
-        guard let status = updateStatusLabel, let actions = updateActionStack else { return }
-        for sub in actions.arrangedSubviews {
-            actions.removeArrangedSubview(sub)
-            sub.removeFromSuperview()
+    private func refreshSidebarBadges() {
+        let hasUpdate: Bool
+        if case .updateAvailable = UpdateService.shared.state {
+            hasUpdate = true
+        } else {
+            hasUpdate = false
         }
+        let unseen = store.unseenFeatureSectionRawValues
+        for (section, btn) in sidebarButtons {
+            let showDot = unseen.contains(section.rawValue) || (section == .general && hasUpdate)
+            btn.showsBadgeDot = showDot
+        }
+    }
 
-        switch UpdateService.shared.state {
-        case .idle:
-            status.isHidden = true
-            let checkBtn = SubtlePillButton(title: "Check Now", role: .neutral)
-            checkBtn.onClick = {
-                Task { await UpdateService.shared.checkForUpdates(userInitiated: true) }
+    private func refreshUpdateControls(allowTransientToast: Bool) {
+        let state = UpdateService.shared.state
+        refreshSidebarBadges()
+
+        let stateChanged = state != lastToastState
+        lastToastState = state
+
+        switch state {
+        case .idle, .checking:
+            break
+
+        case .upToDate:
+            if allowTransientToast && stateChanged && UpdateService.shared.lastResultWasUserInitiated {
+                toastView.showTransient(
+                    text: "You're up to date",
+                    symbolName: "checkmark.circle.fill",
+                    tint: .systemGreen
+                )
             }
-            actions.addArrangedSubview(checkBtn)
-
-        case .checking:
-            status.stringValue = "Checking…"
-            status.textColor = .secondaryLabelColor
-            status.isHidden = false
-
-        case .upToDate(let ver):
-            status.stringValue = "Up to date (\(ver))"
-            status.textColor = .systemGreen
-            status.isHidden = false
-            let checkBtn = SubtlePillButton(title: "Check Again", role: .neutral)
-            checkBtn.onClick = {
-                Task { await UpdateService.shared.checkForUpdates(userInitiated: true) }
-            }
-            actions.addArrangedSubview(checkBtn)
 
         case .updateAvailable(let release):
-            status.stringValue = "\(release.version) available"
-            status.textColor = .controlAccentColor
-            status.isHidden = false
-            let dlBtn = SubtlePillButton(
-                title: "Download", symbolName: "arrow.down.circle", role: .prominent)
-            dlBtn.onClick = { UpdateService.shared.openDownload(for: release) }
-            actions.addArrangedSubview(dlBtn)
+            toastView.showPersistentUpdate(text: "Update available") {
+                Task { await UpdateService.shared.installUpdate(release) }
+            }
+
+        case .installing(let msg):
+            toastView.showInstalling(text: msg)
 
         case .failed(let msg):
-            status.stringValue = msg
-            status.textColor = .systemOrange
-            status.isHidden = false
-            let retryBtn = SubtlePillButton(title: "Retry", role: .neutral)
-            retryBtn.onClick = {
-                Task { await UpdateService.shared.checkForUpdates(userInitiated: true) }
+            if allowTransientToast && stateChanged && UpdateService.shared.lastResultWasUserInitiated {
+                toastView.showTransient(
+                    text: msg,
+                    symbolName: "exclamationmark.triangle.fill",
+                    tint: .systemOrange,
+                    duration: 3.4
+                )
             }
-            actions.addArrangedSubview(retryBtn)
         }
     }
 
     private func openChangelog() {
         guard let hostWindow = window else { return }
         cancelRecordings()
-        let sheet = ChangelogSheetController { [weak self] in
+        let sheet = ChangelogSheetController(store: store) { [weak self] in
             self?.activeChangelogSheet = nil
         }
         activeChangelogSheet = sheet
