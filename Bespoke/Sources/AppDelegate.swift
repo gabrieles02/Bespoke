@@ -121,13 +121,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func applyAllForAccessChange() {
         guard isWired else { return }
         UnifiedEventTap.shared.batch {
-            engine.applyAll(store)
             hoverActivation?.apply()
             SpaceSwitcher.apply()
             BrightnessController.apply()
             SwishController.apply()
             EdgeSliderController.apply()
         }
+        // Run outside `batch` so `UnifiedEventTap.setSlot` reconciles synchronously and
+        // reports the real `tapLive` state before writing F4-F6 HID mappings.
+        engine.applyAll(store, forceReapplyHID: true)
     }
 
     private func handleSleepOrLock() {
@@ -169,12 +171,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
         } else {
             UnifiedEventTap.shared.batch {
-                engine.applyAll(store, forceReapplyHID: true)
                 BrightnessController.apply()
                 SpaceSwitcher.apply()
                 SwishController.apply()
                 EdgeSliderController.apply()
             }
+            engine.applyAll(store, forceReapplyHID: true)
         }
     }
 
