@@ -442,9 +442,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
                 symbolName: "list.bullet.rectangle"
             ) { [weak self] in
                 self?.openChangelog()
-            },
-            isNewFeature: store.isFeatureRowNew(
-                "general.changelog", inSectionRawValue: SettingsSection.general.rawValue)
+            }
         )
         aboutCard.addRow(
             makeActionLinkRow(

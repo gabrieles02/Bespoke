@@ -1004,9 +1004,9 @@ struct EdgeCases {
         let upgraded = reloaded.handleAppVersionTransition(currentVersion: "1.3")
         expect(upgraded == true, "M8 upgrading from 1.2 to 1.3 records an app version transition")
         expect(
-            reloaded.unseenFeatureSectionRawValues.contains(0)
-                && reloaded.isFeatureRowNew("general.changelog", inSectionRawValue: 0),
-            "M9 every upgrade highlights General -> Changelog with a What's New dot")
+            !reloaded.unseenFeatureSectionRawValues.contains(0)
+                && !reloaded.isFeatureRowNew("general.changelog", inSectionRawValue: 0),
+            "M9 upgrade does not place a What's New dot on General -> Changelog")
         expect(
             reloaded.unseenFeatureSectionRawValues.contains(3)
                 && reloaded.isFeatureRowNew("windows.swipeDown", inSectionRawValue: 3)

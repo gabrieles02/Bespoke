@@ -392,7 +392,7 @@ final class UpdateService {
 
             ## Improvements
             - Distinct crossed-eye glyph for Hide actions in Settings and the floating gesture tooltip
-            - Replaced post-update Changelog popups and the opt-out checkbox with quiet What's New blue dots beside Changelog and updated settings
+            - Removed post-update Changelog auto-popups and opt-out checkbox in favor of quiet What's New blue dots on updated settings
             """,
             htmlURL: "https://github.com/\(repoOwner)/\(repoName)/releases/tag/v1.3",
             downloadURL: nil

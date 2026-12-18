@@ -121,7 +121,7 @@ final class SettingsStore {
     }
 
     /// Detects an upgrade to a newer app version and marks What's New sidebar + left-margin row dots
-    /// (including `General -> Changelog` automatically on every update). Returns `true` when an upgrade occurred.
+    /// for features listed in `newFeatureItemsByVersion`. Returns `true` when an upgrade occurred.
     @discardableResult
     func handleAppVersionTransition(currentVersion: String) -> Bool {
         let lastSeen = defaults.string(forKey: Self.lastSeenAppVersionKey)
@@ -131,17 +131,13 @@ final class SettingsStore {
         defaults.set(currentVersion, forKey: Self.lastSeenAppVersionKey)
         guard let lastSeen, lastSeen != currentVersion else { return false }
 
-        // Always highlight General -> Changelog quietly after an update instead of popping a modal.
-        unseenFeatureSectionRawValues.insert(0)
-        unseenFeatureRowIDsBySection[0, default: []].insert("general.changelog")
-
-        if let items = Self.newFeatureItemsByVersion[currentVersion] {
+        if let items = Self.newFeatureItemsByVersion[currentVersion], !items.isEmpty {
             for item in items {
                 unseenFeatureSectionRawValues.insert(item.section)
                 unseenFeatureRowIDsBySection[item.section, default: []].insert(item.rowID)
             }
+            persistUnseenFeatureState()
         }
-        persistUnseenFeatureState()
         return true
     }
 
