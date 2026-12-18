@@ -740,6 +740,7 @@ final class WiFiResetController {
             }
 
             // Hold radio off briefly so association, DHCP, and mDNS state cleanly reset.
+            await SystemTelemetry.shared.refreshWiFiNow()
             try? await Task.sleep(for: .milliseconds(1200))
 
             self.state = .reconnecting
@@ -754,20 +755,22 @@ final class WiFiResetController {
                 return
             }
 
-            SystemTelemetry.shared.invalidateWiFiCache()
-
-            // Wait up to ~6 s for Wi-Fi to reassociate so the UI reflects reconnection cleanly.
-            for _ in 0..<15 {
+            // Wait up to ~10 s for Wi-Fi to reassociate and obtain link info so the card refreshes
+            // immediately with live SSID/RSSI/IP even while the pointer stays inside the flyout.
+            for _ in 0..<25 {
                 try? await Task.sleep(for: .milliseconds(400))
                 let associated = await Task.detached(priority: .utility) {
-                    (CWWiFiClient.shared().interface()?.rssiValue() ?? 0) < 0
+                    guard let iface = CWWiFiClient.shared().interface() else { return false }
+                    return iface.rssiValue() < 0 && iface.transmitRate() > 0
                 }.value
                 if associated {
+                    // Brief pause so DHCP IPv4 finishes assigning on the interface.
+                    try? await Task.sleep(for: .milliseconds(450))
                     break
                 }
             }
 
-            SystemTelemetry.shared.invalidateWiFiCache()
+            await SystemTelemetry.shared.refreshWiFiNow()
             self.state = .idle
             self.activeTask = nil
         }
@@ -904,6 +907,32 @@ final class SystemTelemetry {
         worker.invalidateWiFiCache()
         if isPopoverOpen {
             sampleNow(full: true, includeProcesses: false)
+        }
+    }
+
+    /// Clears the Wi-Fi cache and awaits a fresh telemetry sample so callers (like `WiFiResetController`)
+    /// can update UI with the live connected snapshot before transitioning back to `.idle`.
+    func refreshWiFiNow() async {
+        worker.invalidateWiFiCache()
+        guard isPopoverOpen else { return }
+        let cfg = config
+        let snapshot: TelemetrySnapshot = await withCheckedContinuation { cont in
+            worker.sample(
+                config: cfg,
+                full: true,
+                includeLive: true,
+                includeProcesses: false,
+                includeDiskProcesses: false,
+                forceRun: true
+            ) { snap in
+                cont.resume(returning: snap)
+            }
+        }
+        let merged = mergePreservingTopProcesses(snapshot, includedProcesses: false)
+        latest = merged
+        onBatteryUpdate?(merged.battery)
+        if isPopoverOpen {
+            onFullUpdate?(merged)
         }
     }
 
@@ -1314,19 +1343,24 @@ private final class TelemetryWorker: @unchecked Sendable {
         includeLive: Bool,
         includeProcesses: Bool,
         includeDiskProcesses: Bool,
+        forceRun: Bool = false,
         completion: @escaping @Sendable (TelemetrySnapshot) -> Void
     ) {
-        if includeLive {
+        let acquiredLiveLock: Bool
+        if includeLive && !forceRun {
             let acquired: Bool = samplingLock.withLock {
                 if _isSamplingLive { return false }
                 _isSamplingLive = true
                 return true
             }
             guard acquired else { return }
+            acquiredLiveLock = true
+        } else {
+            acquiredLiveLock = false
         }
         queue.async { [self] in
             defer {
-                if includeLive {
+                if acquiredLiveLock {
                     self.samplingLock.withLock { self._isSamplingLive = false }
                 }
             }

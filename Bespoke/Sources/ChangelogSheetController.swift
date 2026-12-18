@@ -3,7 +3,6 @@ import AppKit
 /// Frosted-glass in-app Changelog sheet populated from GitHub Releases (with cached/bundled fallback).
 @MainActor
 final class ChangelogSheetController {
-    private let store: SettingsStore
     private weak var hostWindow: NSWindow?
     private var sheetWindow: KeyableSheetWindow?
     private nonisolated(unsafe) var keyMonitor: Any?
@@ -12,10 +11,8 @@ final class ChangelogSheetController {
     private let onDismiss: () -> Void
 
     private let listStack = NSStackView()
-    private let autoShowCheckbox = NSButton(checkboxWithTitle: "Show after updates", target: nil, action: nil)
 
-    init(store: SettingsStore, onDismiss: @escaping () -> Void) {
-        self.store = store
+    init(onDismiss: @escaping () -> Void) {
         self.onDismiss = onDismiss
     }
 
@@ -137,14 +134,6 @@ final class ChangelogSheetController {
         headerRight.spacing = 8
         headerRight.translatesAutoresizingMaskIntoConstraints = false
 
-        // Opt-out checkbox neatly placed under header so the release notes get the full height below
-        autoShowCheckbox.controlSize = .small
-        autoShowCheckbox.font = .systemFont(ofSize: 11.5, weight: .regular)
-        autoShowCheckbox.state = store.showChangelogAfterUpdate ? .on : .off
-        autoShowCheckbox.target = self
-        autoShowCheckbox.action = #selector(toggleAutoShow)
-        autoShowCheckbox.translatesAutoresizingMaskIntoConstraints = false
-
         // Scrollable release list filling the rest of the sheet
         let scroll = NSScrollView()
         scroll.drawsBackground = false
@@ -166,7 +155,6 @@ final class ChangelogSheetController {
 
         root.addSubview(titleLbl)
         root.addSubview(headerRight)
-        root.addSubview(autoShowCheckbox)
         root.addSubview(scroll)
 
         NSLayoutConstraint.activate([
@@ -176,12 +164,9 @@ final class ChangelogSheetController {
             headerRight.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -18),
             headerRight.centerYAnchor.constraint(equalTo: titleLbl.centerYAnchor),
 
-            autoShowCheckbox.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
-            autoShowCheckbox.topAnchor.constraint(equalTo: titleLbl.bottomAnchor, constant: 8),
-
             scroll.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             scroll.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            scroll.topAnchor.constraint(equalTo: autoShowCheckbox.bottomAnchor, constant: 10),
+            scroll.topAnchor.constraint(equalTo: titleLbl.bottomAnchor, constant: 14),
             scroll.bottomAnchor.constraint(equalTo: root.bottomAnchor),
 
             doc.leadingAnchor.constraint(equalTo: scroll.contentView.leadingAnchor),
@@ -193,10 +178,6 @@ final class ChangelogSheetController {
             listStack.topAnchor.constraint(equalTo: doc.topAnchor),
             listStack.bottomAnchor.constraint(equalTo: doc.bottomAnchor),
         ])
-    }
-
-    @objc private func toggleAutoShow() {
-        store.setShowChangelogAfterUpdate(autoShowCheckbox.state == .on)
     }
 
     private func renderReleases(_ items: [ReleaseNote]) {

@@ -24,8 +24,8 @@ This is a personal project built for current macOS and Apple Silicon hardware, s
 
 ## Installing
 
-1. Download the latest `Bespoke-*-arm64.zip` from [GitHub Releases](https://github.com/gabrieles02/Bespoke/releases).
-2. Unzip it and move `Bespoke.app` into `/Applications`.
+1. Download the latest `Bespoke-*-arm64.dmg` (or `Bespoke-*-arm64.zip`) from [GitHub Releases](https://github.com/gabrieles02/Bespoke/releases).
+2. Open the DMG and drag `Bespoke.app` into `Applications` (or unzip the archive and move `Bespoke.app` into `/Applications`).
 3. **Approve the app on first launch.** Because Bespoke is open source and signed ad-hoc without a paid Apple Developer account, macOS Gatekeeper will block it on first open. Either:
    - Try opening `Bespoke.app`, then go to **System Settings > Privacy & Security** and click **Open Anyway**, or
    - Run this in Terminal:

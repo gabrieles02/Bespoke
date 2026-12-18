@@ -130,10 +130,19 @@ final class StatsFlyoutPanel {
     }
 
     func update(snapshot: TelemetrySnapshot) {
+        let prevNet = lastSnapshot.network
         lastSnapshot = snapshot
         guard panel.isVisible, let section = activeSection else { return }
-        // Don't tear down interactive charts/controls while user is actively scrubbing inside the flyout
+        // Don't tear down interactive charts/controls while user is actively scrubbing inside the flyout,
+        // EXCEPT when Network connection state actually changes (e.g. during or right after Wi-Fi restart).
+        let networkConnectivityChanged =
+            section == .network
+            && (prevNet.wifiRSSI != snapshot.network.wifiRSSI
+                || prevNet.wifiSSID != snapshot.network.wifiSSID
+                || prevNet.ipAddress != snapshot.network.ipAddress
+                || WiFiResetController.shared.state.isBusy)
         if isPointerInside
+            && !networkConnectivityChanged
             && (section == .battery || section == .sensors || section == .network || section == .disk)
         {
             return
@@ -619,11 +628,20 @@ final class StatsFlyoutPanel {
         addToCard(chart, in: bwCard)
         addFull(bwCard)
 
-        // 2. Wi-Fi Signal Strength (0–10 scale + 4 signal bars + RSSI/SNR + One-Click Reset Cycle)
+        // 2. Wi-Fi Signal Strength (0–10 scale + 4 signal bars + inline Restart button in header)
         let resetState = WiFiResetController.shared.state
         if net.wifiRSSI != nil || WiFiResetController.shared.hasWiFiInterface {
             let wifiCard = makeInsetCard()
-            if let rssi = net.wifiRSSI {
+
+            let resetBtn = SubtlePillButton(title: "", symbolName: "arrow.clockwise", role: .neutral)
+            resetBtn.toolTip = "Restart Wi-Fi"
+            if resetState.isBusy {
+                resetBtn.alphaValue = 0.55
+            } else {
+                resetBtn.onClick = { WiFiResetController.shared.startResetCycle() }
+            }
+
+            if !resetState.isBusy, let rssi = net.wifiRSSI {
                 let quality = TelemetryMath.wifiQuality(rssi: rssi, noise: net.wifiNoise)
                 let qColor = StatsPalette.wifiScoreColor(quality.scoreOutOf10)
 
@@ -636,6 +654,7 @@ final class StatsFlyoutPanel {
                 let badge = StatusBadgePill(text: "\(quality.scoreOutOf10)/10", color: qColor)
                 trailing.addArrangedSubview(bars)
                 trailing.addArrangedSubview(badge)
+                trailing.addArrangedSubview(resetBtn)
 
                 let title = net.wifiSSID ?? "Wi-Fi"
                 addToCard(StatsRowFactory.makeCardTitle(title, trailing: trailing), in: wifiCard)
@@ -655,68 +674,40 @@ final class StatsFlyoutPanel {
                 if let ch = net.wifiChannel {
                     addToCard(StatsRowFactory.makeKeyValueRow(key: "Channel", value: "\(ch)"), in: wifiCard)
                 }
+                if case .failed(let msg) = resetState {
+                    let errLbl = NSTextField(labelWithString: msg)
+                    errLbl.font = .systemFont(ofSize: 10.5)
+                    errLbl.textColor = StatsPalette.coral
+                    addToCard(errLbl, in: wifiCard)
+                }
             } else {
-                let statusLbl = NSTextField(
-                    labelWithString: resetState == .turningOff
-                        ? "Off"
-                        : (resetState == .reconnecting ? "Reconnecting…" : "Disconnected"))
+                let statusText: String
+                let statusColor: NSColor
+                switch resetState {
+                case .turningOff:
+                    statusText = "Turning off…"
+                    statusColor = StatsInk.secondary
+                case .reconnecting:
+                    statusText = "Reconnecting…"
+                    statusColor = StatsPalette.blue
+                case .failed(let msg):
+                    statusText = msg
+                    statusColor = StatsPalette.coral
+                case .idle:
+                    statusText = "Disconnected"
+                    statusColor = StatsInk.muted
+                }
+                let trailing = NSStackView()
+                trailing.orientation = .horizontal
+                trailing.alignment = .centerY
+                trailing.spacing = 6
+                let statusLbl = NSTextField(labelWithString: statusText)
                 statusLbl.font = .systemFont(ofSize: 11, weight: .medium)
-                statusLbl.textColor = StatsInk.muted
-                addToCard(StatsRowFactory.makeCardTitle("Wi-Fi", trailing: statusLbl), in: wifiCard)
+                statusLbl.textColor = statusColor
+                trailing.addArrangedSubview(statusLbl)
+                trailing.addArrangedSubview(resetBtn)
+                addToCard(StatsRowFactory.makeCardTitle("Wi-Fi", trailing: trailing), in: wifiCard)
             }
-
-            let sep = NSView()
-            sep.wantsLayer = true
-            sep.translatesAutoresizingMaskIntoConstraints = false
-            sep.heightAnchor.constraint(equalToConstant: 1).isActive = true
-            sep.layer?.backgroundColor = StatsInk.cardBorder.cgColor
-            addToCard(sep, in: wifiCard)
-
-            let resetRow = NSStackView()
-            resetRow.orientation = .horizontal
-            resetRow.alignment = .centerY
-            resetRow.spacing = 6
-
-            let resetLabelText: String
-            let resetLabelColor: NSColor
-            switch resetState {
-            case .idle:
-                resetLabelText = "Wi-Fi radio"
-                resetLabelColor = StatsInk.secondary
-            case .turningOff:
-                resetLabelText = "Turning off…"
-                resetLabelColor = StatsInk.secondary
-            case .reconnecting:
-                resetLabelText = "Reconnecting…"
-                resetLabelColor = StatsPalette.blue
-            case .failed(let msg):
-                resetLabelText = msg
-                resetLabelColor = StatsPalette.coral
-            }
-            let resetLbl = NSTextField(labelWithString: resetLabelText)
-            resetLbl.font = .systemFont(ofSize: 11, weight: .regular)
-            resetLbl.textColor = resetLabelColor
-
-            let sp = NSView()
-            sp.setContentHuggingPriority(.defaultLow, for: .horizontal)
-
-            let resetBtn = SubtlePillButton(
-                title: resetState.isBusy ? "Resetting…" : "Restart",
-                symbolName: "arrow.clockwise",
-                role: .neutral
-            )
-            resetBtn.toolTip = "Turn Wi-Fi off and back on to refresh the connection"
-            if resetState.isBusy {
-                resetBtn.alphaValue = 0.65
-            } else {
-                resetBtn.onClick = { WiFiResetController.shared.startResetCycle() }
-            }
-
-            resetRow.addArrangedSubview(resetLbl)
-            resetRow.addArrangedSubview(sp)
-            resetRow.addArrangedSubview(resetBtn)
-            addToCard(resetRow, in: wifiCard)
-
             addFull(wifiCard)
         }
 

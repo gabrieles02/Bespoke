@@ -15,15 +15,19 @@ final class SettingsStore {
     private static let edgeSliderConfigKey = "edgeSliderConfig"
     private static let statsConfigKey = "statsConfig"
     private static let autoCheckUpdatesKey = "autoCheckUpdates"
-    private static let showChangelogAfterUpdateKey = "showChangelogAfterUpdate"
     private static let lastSeenAppVersionKey = "lastSeenAppVersion"
     private static let unseenFeatureSectionsKey = "unseenFeatureSections"
     private static let unseenFeatureRowsKey = "unseenFeatureRows"
 
     /// Maps each release version to `(sectionRawValue, rowFeatureID)` entries added in that release.
     /// Raw values mirror `SettingsSection` (`0: general, 1: keyboard, 2: trackpad, 3: windows, 4: display, 5: menuBar, 6: stats`).
+    /// On every version upgrade, `(0, "general.changelog")` is also marked automatically.
     static let newFeatureItemsByVersion: [String: [(section: Int, rowID: String)]] = [
         "1.2": [(6, "stats.onlineNetworkTools")],
+        "1.3": [
+            (3, "windows.swipeDown"),
+            (6, "stats.network"),
+        ],
     ]
 
     /// Fired after any assignment changes so the engine can re-apply that key.
@@ -62,7 +66,6 @@ final class SettingsStore {
     private(set) var edgeSliderConfig = EdgeSliderConfig()
     private(set) var statsConfig = StatsConfig()
     private(set) var autoCheckUpdates = true
-    private(set) var showChangelogAfterUpdate = true
     private(set) var unseenFeatureSectionRawValues: Set<Int> = []
     private(set) var unseenFeatureRowIDsBySection: [Int: Set<String>] = [:]
 
@@ -97,11 +100,6 @@ final class SettingsStore {
         } else {
             autoCheckUpdates = defaults.bool(forKey: Self.autoCheckUpdatesKey)
         }
-        if defaults.object(forKey: Self.showChangelogAfterUpdateKey) == nil {
-            showChangelogAfterUpdate = true
-        } else {
-            showChangelogAfterUpdate = defaults.bool(forKey: Self.showChangelogAfterUpdateKey)
-        }
         if let saved = defaults.array(forKey: Self.unseenFeatureSectionsKey) as? [Int] {
             unseenFeatureSectionRawValues = Set(saved)
         }
@@ -122,14 +120,8 @@ final class SettingsStore {
         defaults.set(enabled, forKey: Self.autoCheckUpdatesKey)
     }
 
-    func setShowChangelogAfterUpdate(_ enabled: Bool) {
-        guard showChangelogAfterUpdate != enabled else { return }
-        showChangelogAfterUpdate = enabled
-        defaults.set(enabled, forKey: Self.showChangelogAfterUpdateKey)
-    }
-
-    /// Detects an upgrade to a newer app version, marks new-feature sidebar + row dots, and returns
-    /// whether the Changelog sheet should pop up automatically.
+    /// Detects an upgrade to a newer app version and marks What's New sidebar + left-margin row dots
+    /// (including `General -> Changelog` automatically on every update). Returns `true` when an upgrade occurred.
     @discardableResult
     func handleAppVersionTransition(currentVersion: String) -> Bool {
         let lastSeen = defaults.string(forKey: Self.lastSeenAppVersionKey)
@@ -137,15 +129,20 @@ final class SettingsStore {
             return false
         }
         defaults.set(currentVersion, forKey: Self.lastSeenAppVersionKey)
-        if let items = Self.newFeatureItemsByVersion[currentVersion], !items.isEmpty {
+        guard let lastSeen, lastSeen != currentVersion else { return false }
+
+        // Always highlight General -> Changelog quietly after an update instead of popping a modal.
+        unseenFeatureSectionRawValues.insert(0)
+        unseenFeatureRowIDsBySection[0, default: []].insert("general.changelog")
+
+        if let items = Self.newFeatureItemsByVersion[currentVersion] {
             for item in items {
                 unseenFeatureSectionRawValues.insert(item.section)
                 unseenFeatureRowIDsBySection[item.section, default: []].insert(item.rowID)
             }
-            persistUnseenFeatureState()
         }
-        guard let lastSeen else { return false }
-        return showChangelogAfterUpdate && lastSeen != currentVersion
+        persistUnseenFeatureState()
+        return true
     }
 
     /// Clears only the sidebar blue dot when the user clicks into that section; row dots remain visible until they leave.

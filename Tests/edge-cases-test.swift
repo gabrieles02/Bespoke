@@ -1000,25 +1000,30 @@ struct EdgeCases {
         let reloaded = SettingsStore()
         expect(reloaded.autoCheckUpdates == false, "M7 auto-check updates off survives reload")
 
-        expect(reloaded.showChangelogAfterUpdate == true, "M8 show changelog after update defaults on")
-        _ = reloaded.handleAppVersionTransition(currentVersion: "1.1")
-        let shouldShow = reloaded.handleAppVersionTransition(currentVersion: "1.2")
-        expect(shouldShow == true, "M9 upgrading from 1.1 to 1.2 triggers changelog popup")
-        expect(reloaded.unseenFeatureSectionRawValues.contains(6), "M10 Stats section gets new-feature dot")
+        _ = reloaded.handleAppVersionTransition(currentVersion: "1.2")
+        let upgraded = reloaded.handleAppVersionTransition(currentVersion: "1.3")
+        expect(upgraded == true, "M8 upgrading from 1.2 to 1.3 records an app version transition")
         expect(
-            reloaded.isFeatureRowNew("stats.onlineNetworkTools", inSectionRawValue: 6),
-            "M10b Online speed test, ping & IP row gets in-page new-feature dot")
+            reloaded.unseenFeatureSectionRawValues.contains(0)
+                && reloaded.isFeatureRowNew("general.changelog", inSectionRawValue: 0),
+            "M9 every upgrade highlights General -> Changelog with a What's New dot")
+        expect(
+            reloaded.unseenFeatureSectionRawValues.contains(3)
+                && reloaded.isFeatureRowNew("windows.swipeDown", inSectionRawValue: 3)
+                && reloaded.unseenFeatureSectionRawValues.contains(6)
+                && reloaded.isFeatureRowNew("stats.network", inSectionRawValue: 6),
+            "M10 v1.3 upgrade marks Windows -> Swipe down and Stats -> Network & Ping dots")
         reloaded.markFeatureSectionSeen(rawValue: 6)
         expect(!reloaded.unseenFeatureSectionRawValues.contains(6), "M11 visiting section clears sidebar dot")
         expect(
-            reloaded.isFeatureRowNew("stats.onlineNetworkTools", inSectionRawValue: 6),
+            reloaded.isFeatureRowNew("stats.network", inSectionRawValue: 6),
             "M11b in-page row dot stays visible while still on the page")
         reloaded.markFeatureRowsSeen(inSectionRawValue: 6)
         expect(
-            !reloaded.isFeatureRowNew("stats.onlineNetworkTools", inSectionRawValue: 6),
+            !reloaded.isFeatureRowNew("stats.network", inSectionRawValue: 6),
             "M11c leaving the page clears in-page row dot")
-        reloaded.setShowChangelogAfterUpdate(false)
-        let optOut = reloaded.handleAppVersionTransition(currentVersion: "1.3")
-        expect(optOut == false, "M12 opting out suppresses post-update changelog popup")
+        expect(
+            !reloaded.handleAppVersionTransition(currentVersion: "1.3"),
+            "M12 launching same version again does not re-trigger upgrade dots")
     }
 }

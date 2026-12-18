@@ -329,9 +329,10 @@ final class UpdateService {
         return raw
             .filter { !$0.draft && !$0.prerelease }
             .map { dto in
-                let assetURL = dto.assets.first(where: {
-                    $0.name.hasSuffix(".dmg") || $0.name.hasSuffix(".zip")
-                })?.browserDownloadURL
+                // Prefer `.zip` for seamless in-app self-update, falling back to `.dmg` if needed.
+                let assetURL =
+                    dto.assets.first(where: { $0.name.hasSuffix(".zip") })?.browserDownloadURL
+                    ?? dto.assets.first(where: { $0.name.hasSuffix(".dmg") })?.browserDownloadURL
                 return ReleaseNote(
                     tagName: dto.tagName,
                     version: VersionComparator.normalized(dto.tagName),
@@ -386,10 +387,12 @@ final class UpdateService {
             body: """
             ## New
             - Hide and Restore / Hide actions available in all Windows titlebar gesture pickers (so hidden apps can be brought right back with Cmd+Tab)
-            - One-click Restart Wi-Fi cycle in the Stats Network flyout (available even when Wi-Fi is disconnected)
+            - One-click Restart Wi-Fi button directly inside the Wi-Fi header of the Stats Network flyout (works even when Wi-Fi is disconnected and refreshes live once reconnected)
+            - DMG installer alongside the ZIP download on GitHub Releases
 
             ## Improvements
             - Distinct crossed-eye glyph for Hide actions in Settings and the floating gesture tooltip
+            - Replaced post-update Changelog popups and the opt-out checkbox with quiet What's New blue dots beside Changelog and updated settings
             """,
             htmlURL: "https://github.com/\(repoOwner)/\(repoName)/releases/tag/v1.3",
             downloadURL: nil

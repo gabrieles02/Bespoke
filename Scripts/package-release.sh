@@ -28,10 +28,24 @@ fi
 
 VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$SRC/Contents/Info.plist")"
 ZIP_PATH="${OUT_DIR}/Bespoke-${VERSION}-arm64.zip"
+DMG_PATH="${OUT_DIR}/Bespoke-${VERSION}-arm64.dmg"
+DMG_STAGE="$(mktemp -d "${TMPDIR:-/tmp}/bespoke-dmg-XXXXXX")"
+trap 'rm -rf "$DMG_STAGE"' EXIT
 
 mkdir -p "$OUT_DIR"
-rm -f "$ZIP_PATH"
+rm -f "$ZIP_PATH" "$DMG_PATH"
+
 ditto -c -k --sequesterRsrc --keepParent "$SRC" "$ZIP_PATH"
 
+cp -R "$SRC" "$DMG_STAGE/${APP_NAME}"
+ln -s /Applications "$DMG_STAGE/Applications"
+hdiutil create \
+    -volname "Bespoke ${VERSION}" \
+    -srcfolder "$DMG_STAGE" \
+    -ov -format UDZO \
+    -imagekey zlib-level=9 \
+    "$DMG_PATH" >/dev/null
+
 echo "✓ Packaged ${ZIP_PATH}"
-shasum -a 256 "$ZIP_PATH"
+echo "✓ Packaged ${DMG_PATH}"
+shasum -a 256 "$ZIP_PATH" "$DMG_PATH"

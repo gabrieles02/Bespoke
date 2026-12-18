@@ -85,13 +85,10 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         refreshSidebarBadges()
 
         if store.handleAppVersionTransition(currentVersion: UpdateService.shared.currentVersion) {
-            refreshSidebarBadges()
-            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(250)) { [weak self] in
-                guard let self, self.window?.isVisible == true, self.activeChangelogSheet == nil else {
-                    return
-                }
-                self.openChangelog()
-            }
+            // Clear the sidebar dot for whichever section is currently open while keeping its
+            // in-page left-margin dots visible until the user navigates away.
+            store.markFeatureSectionSeen(rawValue: activeSection.rawValue)
+            rebuildCurrentPane(preserveScroll: true)
         }
         refreshSidebarBadges()
     }
@@ -445,7 +442,9 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
                 symbolName: "list.bullet.rectangle"
             ) { [weak self] in
                 self?.openChangelog()
-            }
+            },
+            isNewFeature: store.isFeatureRowNew(
+                "general.changelog", inSectionRawValue: SettingsSection.general.rawValue)
         )
         aboutCard.addRow(
             makeActionLinkRow(
@@ -918,7 +917,11 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         snapCard.addRow(bindRow(title: "Swipe up", keyPath: \.swipeUpAlt, options: SwishAction.snapPickerOptions))
         snapCard.addRow(bindRow(title: "Swipe left", keyPath: \.swipeLeft, options: SwishAction.snapPickerOptions))
         snapCard.addRow(bindRow(title: "Swipe right", keyPath: \.swipeRight, options: SwishAction.snapPickerOptions))
-        snapCard.addRow(bindRow(title: "Swipe down", keyPath: \.swipeDown, options: SwishAction.snapPickerOptions))
+        snapCard.addRow(
+            bindRow(title: "Swipe down", keyPath: \.swipeDown, options: SwishAction.snapPickerOptions),
+            isNewFeature: store.isFeatureRowNew(
+                "windows.swipeDown", inSectionRawValue: SettingsSection.windows.rawValue)
+        )
         snapCard.addRow(
             bindGroupRow(
                 title: "Quarters",
@@ -1132,7 +1135,11 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             }
         }
 
-        modCard.addRow(networkRow)
+        modCard.addRow(
+            networkRow,
+            isNewFeature: store.isFeatureRowNew(
+                "stats.network", inSectionRawValue: SettingsSection.stats.rawValue)
+        )
         modCard.addRow(
             onlineRow,
             isNewFeature: store.isFeatureRowNew(
@@ -1209,7 +1216,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         guard let hostWindow = window else { return }
         activeChangelogSheet?.dismiss()
         cancelRecordings()
-        let sheet = ChangelogSheetController(store: store) { [weak self] in
+        let sheet = ChangelogSheetController { [weak self] in
             self?.activeChangelogSheet = nil
         }
         activeChangelogSheet = sheet
