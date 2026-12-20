@@ -51,11 +51,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        CleaningModeController.shared.deactivate()
+        KeepAwakeController.shared.stop()
+        MicrophoneMuteController.shared.stop()
+        SystemTweaksController.shared.stop()
+        DMGInstallerController.shared.stop()
+        SystemToastHUD.shared.hide()
         hoverActivation?.stop()
         menuBarStats?.stop()
+        ProtectionIndicatorController.shared.stop()
         EdgeSliderController.resetState()
-        SwishTooltip.shared.hide()
-        MultitouchStream.shared.unregister(id: "swish")
+        WindowGestureTooltip.shared.hide()
+        MultitouchStream.shared.unregister(id: "window-gestures")
         MultitouchStream.shared.unregister(id: "edge-slider")
         HidutilKeyMapping.clearAllBlocking()
     }
@@ -71,6 +78,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let store else { return }
             SpaceSwitcher.setSpeed(store.glideSpeed)
         }
+        store.onToolsChange = { [weak store] in
+            guard let store else { return }
+            let cfg = store.toolsConfig
+            KeepAwakeController.shared.applyConfig(cfg)
+            MicrophoneMuteController.shared.applyConfig(cfg)
+            SystemTweaksController.shared.apply()
+            DMGInstallerController.shared.apply()
+        }
 
         // Batch initial slot registrations so UnifiedEventTap creates the Mach port ONCE.
         UnifiedEventTap.shared.batch {
@@ -78,9 +93,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             SpaceSwitcher.setSpeed(store.glideSpeed)
             SpaceSwitcher.start()
             BrightnessController.start(store: store)
-            SwishController.start(store: store)
+            WindowGestureController.start(store: store)
             EdgeSliderController.start(store: store)
+            SystemTweaksController.shared.start(store: store)
         }
+
+        KeepAwakeController.shared.start(store: store)
+        MicrophoneMuteController.shared.start(store: store) { [weak self] in
+            self?.showSettings()
+        }
+        DMGInstallerController.shared.start(store: store)
 
         FunctionRowHID.preload { [weak self, weak store] in
             guard let self, let store else { return }
@@ -90,6 +112,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menuBarStats = MenuBarStatsController(store: store) { [weak self] in
             self?.showSettings()
         }
+        ProtectionIndicatorController.shared.start(store: store)
 
         accessObserverID = AccessibilityMonitor.shared.addObserver { [weak self] _ in
             self?.applyAllForAccessChange()
@@ -124,20 +147,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             hoverActivation?.apply()
             SpaceSwitcher.apply()
             BrightnessController.apply()
-            SwishController.apply()
+            WindowGestureController.apply()
             EdgeSliderController.apply()
+            SystemTweaksController.shared.apply()
         }
         // Run outside `batch` so `UnifiedEventTap.setSlot` reconciles synchronously and
         // reports the real `tapLive` state before writing F4-F6 HID mappings.
         engine.applyAll(store, forceReapplyHID: true)
+        ProtectionIndicatorController.shared.refreshForAccessChange()
     }
 
     private func handleSleepOrLock() {
         guard isWired else { return }
         wakeRefreshWorkItem?.cancel()
         wakeRefreshWorkItem = nil
-        SwishController.pauseForSleep()
+        CleaningModeController.shared.deactivate()
+        SystemToastHUD.shared.hide()
+        hoverActivation?.cancelPending()
+        WindowGestureController.pauseForSleep()
         BrightnessController.pauseForSleep()
+        ProtectionIndicatorController.shared.pauseForSleep()
         EdgeSliderController.resetState()
         MultitouchStream.shared.pause()
         UnifiedEventTap.shared.suspend()
@@ -166,16 +195,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             UnifiedEventTap.shared.batch(forceRecreate: true) {
                 SpaceSwitcher.refresh()
                 BrightnessController.refresh()
-                SwishController.refresh()
+                WindowGestureController.refresh()
                 EdgeSliderController.refresh()
+                SystemTweaksController.shared.refresh()
                 hoverActivation?.apply()
             }
+            ProtectionIndicatorController.shared.handleWake()
         } else {
             UnifiedEventTap.shared.batch {
                 BrightnessController.apply()
                 SpaceSwitcher.apply()
-                SwishController.apply()
+                WindowGestureController.apply()
                 EdgeSliderController.apply()
+                SystemTweaksController.shared.apply(forceReapplyHID: true)
             }
             engine.applyAll(store, forceReapplyHID: true)
         }

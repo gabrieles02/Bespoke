@@ -20,9 +20,12 @@ swiftc -swift-version 6 \
     Bespoke/Sources/BrightnessLogic.swift \
     Bespoke/Sources/SystemPrimitives.swift \
     Bespoke/Sources/MultitouchStream.swift \
-    Bespoke/Sources/SwishLogic.swift \
+    Bespoke/Sources/WindowGestureLogic.swift \
     Bespoke/Sources/EdgeSliderLogic.swift \
     Bespoke/Sources/StatsConfig.swift \
+    Bespoke/Sources/ProtectionIndicatorLogic.swift \
+    Bespoke/Sources/ToolsConfig.swift \
+    Bespoke/Sources/ToolsLogic.swift \
     Bespoke/Sources/SystemTelemetry.swift \
     Bespoke/Sources/UpdateService.swift \
     Tests/edge-cases-test.swift \

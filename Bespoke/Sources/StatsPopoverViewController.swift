@@ -1,11 +1,12 @@
 import AppKit
 
-/// Unified translucent Alcove × Hairline Glass System Stats dashboard matching Bespoke Settings'
+/// Unified translucent Hairline Glass System Stats dashboard matching Bespoke Settings'
 /// exact frosted material, card borders, muted palette, and generous spacing.
 /// Hovering any section smoothly opens its matching left-side inspection flyout.
 @MainActor
 final class StatsPopoverViewController: NSViewController {
     var onOpenSettings: (() -> Void)?
+    var onStartCleaningMode: (() -> Void)?
     var onSectionHoverEntered: ((StatsFlyoutSection, NSView) -> Void)?
     var onSectionHoverExited: ((StatsFlyoutSection) -> Void)?
     var onSizeChanged: (() -> Void)?
@@ -72,7 +73,18 @@ final class StatsPopoverViewController: NSViewController {
     private let netRateLabel = NSTextField(labelWithString: "")
     private let netPingLabel = NSTextField(labelWithString: "—")
 
-    // 7. Footer (Uptime + Settings glass pill)
+    // 7. Quick Tools Strip (Awake [split display-sleep toggle] · Mute Mic · Clean)
+    private let quickAwakeButton = KeepAwakeSplitPillButton()
+    private let quickMicButton = QuickToolPillButton(
+        title: "Mute Mic", symbolName: "mic.fill", activeSymbolName: "mic.slash.fill",
+        activeTint: .systemRed)
+    private let quickCleanButton = QuickToolPillButton(
+        title: "Clean", symbolName: "sparkles", activeSymbolName: "sparkles",
+        activeTint: .controlAccentColor)
+    private var quickAwakeObserverID: UUID?
+    private var quickMicObserverID: UUID?
+
+    // 8. Footer (Uptime + Settings glass pill)
     private let uptimeLabel = NSTextField(labelWithString: "—")
 
     static let panelWidth: CGFloat = 342
@@ -103,6 +115,7 @@ final class StatsPopoverViewController: NSViewController {
         buildMemorySection()
         buildDiskSection()
         buildNetworkSection()
+        buildQuickToolsBar()
         buildFooter()
 
         for section in [
@@ -577,6 +590,57 @@ final class StatsPopoverViewController: NSViewController {
         addFullWidth(netSection)
     }
 
+    func tearDownQuickToolObservers() {
+        if let id = quickAwakeObserverID {
+            KeepAwakeController.shared.removeObserver(id)
+            quickAwakeObserverID = nil
+        }
+        if let id = quickMicObserverID {
+            MicrophoneMuteController.shared.removeObserver(id)
+            quickMicObserverID = nil
+        }
+    }
+
+    func refreshQuickTools() {
+        quickAwakeButton.update(
+            isActive: KeepAwakeController.shared.isActive,
+            allowDisplaySleep: KeepAwakeController.shared.activeMode == .systemOnly
+        )
+        quickMicButton.isActive = MicrophoneMuteController.shared.isMuted
+        quickMicButton.setTitle(MicrophoneMuteController.shared.isMuted ? "Muted" : "Mute Mic")
+    }
+
+    private func buildQuickToolsBar() {
+        let bar = NSStackView(views: [quickAwakeButton, quickMicButton, quickCleanButton])
+        bar.orientation = .horizontal
+        bar.alignment = .centerY
+        bar.distribution = .fillEqually
+        bar.spacing = 6
+
+        quickAwakeButton.onToggleActive = {
+            KeepAwakeController.shared.toggle(showToast: false)
+        }
+        quickAwakeButton.onToggleDisplaySleep = {
+            let nextAllow = KeepAwakeController.shared.activeMode != .systemOnly
+            KeepAwakeController.shared.setAllowDisplaySleep(nextAllow)
+        }
+        quickMicButton.onClick = {
+            MicrophoneMuteController.shared.toggle(showToast: false)
+        }
+        quickCleanButton.onClick = { [weak self] in
+            self?.onStartCleaningMode?()
+        }
+
+        quickAwakeObserverID = KeepAwakeController.shared.addObserver { [weak self] in
+            self?.refreshQuickTools()
+        }
+        quickMicObserverID = MicrophoneMuteController.shared.addObserver { [weak self] in
+            self?.refreshQuickTools()
+        }
+        refreshQuickTools()
+        addFullWidth(bar)
+    }
+
     private func buildFooter() {
         let row = NSStackView()
         row.orientation = .horizontal
@@ -629,5 +693,371 @@ private final class DashboardRootView: NSView {
 
     override func rightMouseDown(with event: NSEvent) {
         onRightClick?()
+    }
+}
+
+/// Split Quick Tool pill for Keep Awake:
+/// - Left main segment toggles Keep Awake ON/OFF (with the live Display + Coffee glyph).
+/// - Right compact mode segment toggles **Keep Display Awake** (sun) vs **Allow Display to Sleep** (moon).
+@MainActor
+private final class KeepAwakeSplitPillButton: NSView {
+    var onToggleActive: (() -> Void)?
+    var onToggleDisplaySleep: (() -> Void)?
+
+    private var isActive = false
+    private var allowDisplaySleep = false
+    private var hoverZone: HoverZone = .none
+    private var pressedZone: HoverZone = .none
+    private var tracking: NSTrackingArea?
+
+    private enum HoverZone { case none, main, mode }
+
+    private let mainArea = NSView()
+    private let divider = NSView()
+    private let modeArea = NSView()
+    private let glyphView = NSImageView()
+    private let titleLabel = NSTextField(labelWithString: "Awake")
+    private let modeIconView = NSImageView()
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+        layer?.cornerRadius = 9
+        layer?.borderWidth = 1
+        layer?.masksToBounds = true
+        translatesAutoresizingMaskIntoConstraints = false
+
+        mainArea.wantsLayer = true
+        mainArea.translatesAutoresizingMaskIntoConstraints = false
+
+        divider.wantsLayer = true
+        divider.translatesAutoresizingMaskIntoConstraints = false
+
+        modeArea.wantsLayer = true
+        modeArea.translatesAutoresizingMaskIntoConstraints = false
+
+        glyphView.imageScaling = .scaleProportionallyDown
+        glyphView.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            glyphView.widthAnchor.constraint(equalToConstant: 19),
+            glyphView.heightAnchor.constraint(equalToConstant: 12),
+        ])
+
+        titleLabel.font = .systemFont(ofSize: 11, weight: .medium)
+        titleLabel.lineBreakMode = .byTruncatingTail
+
+        let mainRow = NSStackView(views: [glyphView, titleLabel])
+        mainRow.orientation = .horizontal
+        mainRow.alignment = .centerY
+        mainRow.spacing = 4
+        mainRow.translatesAutoresizingMaskIntoConstraints = false
+        mainArea.addSubview(mainRow)
+
+        modeIconView.imageScaling = .scaleProportionallyDown
+        modeIconView.translatesAutoresizingMaskIntoConstraints = false
+        modeArea.addSubview(modeIconView)
+
+        addSubview(mainArea)
+        addSubview(divider)
+        addSubview(modeArea)
+
+        NSLayoutConstraint.activate([
+            heightAnchor.constraint(equalToConstant: 28),
+
+            mainArea.leadingAnchor.constraint(equalTo: leadingAnchor),
+            mainArea.topAnchor.constraint(equalTo: topAnchor),
+            mainArea.bottomAnchor.constraint(equalTo: bottomAnchor),
+
+            divider.leadingAnchor.constraint(equalTo: mainArea.trailingAnchor),
+            divider.topAnchor.constraint(equalTo: topAnchor, constant: 5),
+            divider.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -5),
+            divider.widthAnchor.constraint(equalToConstant: 1),
+
+            modeArea.leadingAnchor.constraint(equalTo: divider.trailingAnchor),
+            modeArea.trailingAnchor.constraint(equalTo: trailingAnchor),
+            modeArea.topAnchor.constraint(equalTo: topAnchor),
+            modeArea.bottomAnchor.constraint(equalTo: bottomAnchor),
+            modeArea.widthAnchor.constraint(equalToConstant: 24),
+
+            mainRow.centerXAnchor.constraint(equalTo: mainArea.centerXAnchor),
+            mainRow.centerYAnchor.constraint(equalTo: mainArea.centerYAnchor),
+            mainRow.leadingAnchor.constraint(greaterThanOrEqualTo: mainArea.leadingAnchor, constant: 4),
+            mainRow.trailingAnchor.constraint(lessThanOrEqualTo: mainArea.trailingAnchor, constant: -4),
+
+            modeIconView.centerXAnchor.constraint(equalTo: modeArea.centerXAnchor),
+            modeIconView.centerYAnchor.constraint(equalTo: modeArea.centerYAnchor),
+            modeIconView.widthAnchor.constraint(equalToConstant: 12),
+            modeIconView.heightAnchor.constraint(equalToConstant: 12),
+        ])
+        refresh()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
+
+    func update(isActive: Bool, allowDisplaySleep: Bool) {
+        self.isActive = isActive
+        self.allowDisplaySleep = allowDisplaySleep
+        refresh()
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        tracking = area
+    }
+
+    override func resetCursorRects() {
+        addCursorRect(bounds, cursor: .pointingHand)
+    }
+
+    private func zone(for event: NSEvent) -> HoverZone {
+        let pt = convert(event.locationInWindow, from: nil)
+        guard bounds.contains(pt) else { return .none }
+        return pt.x >= divider.frame.minX ? .mode : .main
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        hoverZone = zone(for: event)
+        refresh()
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        let next = zone(for: event)
+        if next != hoverZone {
+            hoverZone = next
+            refresh()
+        }
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        hoverZone = .none
+        pressedZone = .none
+        refresh()
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        pressedZone = zone(for: event)
+        refresh()
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        let upZone = zone(for: event)
+        let started = pressedZone
+        pressedZone = .none
+        refresh()
+        guard upZone == started else { return }
+        switch upZone {
+        case .main: onToggleActive?()
+        case .mode: onToggleDisplaySleep?()
+        case .none: break
+        }
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        refresh()
+    }
+
+    private func refresh() {
+        let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let accent = NSColor.systemOrange
+
+        glyphView.image = KeepAwakeGlyph.menuBarIcon(
+            allowDisplaySleep: allowDisplaySleep,
+            size: NSSize(width: 19, height: 12)
+        )
+
+        let modeSym = allowDisplaySleep ? "moon.zzz.fill" : "sun.max.fill"
+        let modeCfg = NSImage.SymbolConfiguration(pointSize: 10, weight: .semibold)
+        modeIconView.image = NSImage(systemSymbolName: modeSym, accessibilityDescription: nil)?
+            .withSymbolConfiguration(modeCfg)
+
+        mainArea.toolTip = isActive ? "Turn Off Keep Awake" : "Keep Mac Awake"
+        modeArea.toolTip =
+            allowDisplaySleep
+            ? "Allow Display to Sleep (click to keep display awake)"
+            : "Keep Display Awake (click to allow display to sleep)"
+
+        if isActive {
+            layer?.backgroundColor = accent.withAlphaComponent(0.18).cgColor
+            layer?.borderColor = accent.withAlphaComponent(0.55).cgColor
+            divider.layer?.backgroundColor = accent.withAlphaComponent(0.32).cgColor
+            mainArea.layer?.backgroundColor =
+                (pressedZone == .main ? accent.withAlphaComponent(0.18)
+                : hoverZone == .main ? accent.withAlphaComponent(0.08) : .clear).cgColor
+            modeArea.layer?.backgroundColor =
+                (pressedZone == .mode ? accent.withAlphaComponent(0.22)
+                : hoverZone == .mode ? accent.withAlphaComponent(0.12) : .clear).cgColor
+            glyphView.contentTintColor = accent
+            titleLabel.textColor = .labelColor
+            modeIconView.contentTintColor = accent
+        } else {
+            let baseBg = isDark
+                ? NSColor.white.withAlphaComponent(0.055)
+                : NSColor.black.withAlphaComponent(0.035)
+            let hoverTint = isDark
+                ? NSColor.white.withAlphaComponent(0.06)
+                : NSColor.black.withAlphaComponent(0.05)
+            let pressTint = isDark
+                ? NSColor.white.withAlphaComponent(0.11)
+                : NSColor.black.withAlphaComponent(0.09)
+            layer?.backgroundColor = baseBg.cgColor
+            layer?.borderColor =
+                (isDark
+                    ? NSColor.white.withAlphaComponent(hoverZone != .none ? 0.18 : 0.10)
+                    : NSColor.black.withAlphaComponent(hoverZone != .none ? 0.15 : 0.08))
+                .cgColor
+            divider.layer?.backgroundColor =
+                (isDark ? NSColor.white.withAlphaComponent(0.10) : NSColor.black.withAlphaComponent(0.09))
+                .cgColor
+            mainArea.layer?.backgroundColor =
+                (pressedZone == .main ? pressTint : (hoverZone == .main ? hoverTint : .clear)).cgColor
+            modeArea.layer?.backgroundColor =
+                (pressedZone == .mode ? pressTint : (hoverZone == .mode ? hoverTint : .clear)).cgColor
+            glyphView.contentTintColor = hoverZone == .main ? .labelColor : .secondaryLabelColor
+            titleLabel.textColor = hoverZone == .main ? .labelColor : .secondaryLabelColor
+            modeIconView.contentTintColor = hoverZone == .mode ? .labelColor : .secondaryLabelColor
+        }
+    }
+}
+
+@MainActor
+private final class QuickToolPillButton: NSView {
+    var onClick: (() -> Void)?
+    var isActive: Bool = false { didSet { refresh() } }
+
+    private let symbolName: String
+    private let activeSymbolName: String
+    private let activeTint: NSColor
+    private let iconView = NSImageView()
+    private let label = NSTextField(labelWithString: "")
+    private var isHovered = false
+    private var isPressed = false
+    private var tracking: NSTrackingArea?
+
+    init(title: String, symbolName: String, activeSymbolName: String, activeTint: NSColor) {
+        self.symbolName = symbolName
+        self.activeSymbolName = activeSymbolName
+        self.activeTint = activeTint
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.cornerRadius = 9
+        layer?.borderWidth = 1
+        translatesAutoresizingMaskIntoConstraints = false
+
+        iconView.imageScaling = .scaleProportionallyDown
+        iconView.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            iconView.widthAnchor.constraint(equalToConstant: 13),
+            iconView.heightAnchor.constraint(equalToConstant: 13),
+        ])
+
+        label.stringValue = title
+        label.font = .systemFont(ofSize: 11, weight: .medium)
+        label.lineBreakMode = .byTruncatingTail
+
+        let row = NSStackView(views: [iconView, label])
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        row.spacing = 5
+        row.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(row)
+
+        NSLayoutConstraint.activate([
+            heightAnchor.constraint(equalToConstant: 28),
+            row.centerXAnchor.constraint(equalTo: centerXAnchor),
+            row.centerYAnchor.constraint(equalTo: centerYAnchor),
+            row.leadingAnchor.constraint(greaterThanOrEqualTo: leadingAnchor, constant: 6),
+            row.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -6),
+        ])
+        refresh()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
+
+    func setTitle(_ title: String) {
+        label.stringValue = title
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        tracking = area
+    }
+
+    override func resetCursorRects() {
+        addCursorRect(bounds, cursor: .pointingHand)
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        isHovered = true
+        refresh()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        isHovered = false
+        isPressed = false
+        refresh()
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        isPressed = true
+        refresh()
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        let inside = bounds.contains(convert(event.locationInWindow, from: nil))
+        isPressed = false
+        refresh()
+        if inside { onClick?() }
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        refresh()
+    }
+
+    private func refresh() {
+        let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let sym = isActive ? activeSymbolName : symbolName
+        let cfg = NSImage.SymbolConfiguration(pointSize: 11, weight: .semibold)
+        iconView.image = NSImage(systemSymbolName: sym, accessibilityDescription: label.stringValue)?
+            .withSymbolConfiguration(cfg)
+
+        if isActive {
+            layer?.backgroundColor = activeTint.withAlphaComponent(isPressed ? 0.30 : (isHovered ? 0.24 : 0.18)).cgColor
+            layer?.borderColor = activeTint.withAlphaComponent(0.55).cgColor
+            iconView.contentTintColor = activeTint
+            label.textColor = .labelColor
+        } else {
+            layer?.backgroundColor =
+                (isDark
+                    ? NSColor.white.withAlphaComponent(isPressed ? 0.14 : (isHovered ? 0.10 : 0.055))
+                    : NSColor.black.withAlphaComponent(isPressed ? 0.10 : (isHovered ? 0.07 : 0.035)))
+                .cgColor
+            layer?.borderColor =
+                (isDark
+                    ? NSColor.white.withAlphaComponent(isHovered ? 0.18 : 0.10)
+                    : NSColor.black.withAlphaComponent(isHovered ? 0.15 : 0.08))
+                .cgColor
+            iconView.contentTintColor = isHovered ? .labelColor : .secondaryLabelColor
+            label.textColor = isHovered ? .labelColor : .secondaryLabelColor
+        }
     }
 }

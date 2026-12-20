@@ -1,9 +1,9 @@
 import AppKit
 import Carbon.HIToolbox
 
-/// Reusable Alcove-inspired pure-AppKit visual primitives for Bespoke Settings:
+/// Reusable translucent pure-AppKit visual primitives for Bespoke Settings:
 /// translucent tint layers, icon badges, rounded grouped cards with hairline dividers,
-/// switches, pill slider readouts, monochrome glyph tile pickers, and Swish action rows.
+/// switches, pill slider readouts, monochrome glyph tile pickers, and gesture action rows.
 
 // MARK: - Appearance-Adaptive Translucent Wash View
 
@@ -380,6 +380,7 @@ final class InfoHoverPopoverButton: NSView {
 final class SettingsToggleRow: NSView {
     let toggle = NSSwitch()
     var onToggle: ((Bool) -> Void)?
+    private var leadingImageView: NSImageView?
 
     init(
         title: String,
@@ -387,8 +388,8 @@ final class SettingsToggleRow: NSView {
         leadingImage: NSImage? = nil,
         leadingIndent: CGFloat = 0,
         infoPopoverText: String? = nil,
-        modifier: SwishModifierMask? = nil,
-        onModifierChange: ((SwishModifierMask) -> Void)? = nil
+        modifier: GestureModifierMask? = nil,
+        onModifierChange: ((GestureModifierMask) -> Void)? = nil
     ) {
         super.init(frame: .zero)
         let row = NSStackView()
@@ -404,6 +405,7 @@ final class SettingsToggleRow: NSView {
             iv.translatesAutoresizingMaskIntoConstraints = false
             iv.widthAnchor.constraint(equalToConstant: 28).isActive = true
             iv.heightAnchor.constraint(equalToConstant: 20).isActive = true
+            self.leadingImageView = iv
             row.addArrangedSubview(iv)
         } else if let symbolName {
             let icon = NSImageView()
@@ -455,6 +457,10 @@ final class SettingsToggleRow: NSView {
         set { toggle.state = newValue ? .on : .off }
     }
 
+    func setLeadingImage(_ image: NSImage) {
+        leadingImageView?.image = image
+    }
+
     @objc private func switched() {
         onToggle?(toggle.state == .on)
     }
@@ -466,8 +472,8 @@ final class SettingsToggleRow: NSView {
 final class ModifierKeyPill: NSView {
     private static weak var activeRecorder: ModifierKeyPill?
 
-    private var modifier: SwishModifierMask
-    private let onChange: (SwishModifierMask) -> Void
+    private var modifier: GestureModifierMask
+    private let onChange: (GestureModifierMask) -> Void
 
     private let iconView = NSImageView()
     private let label = NSTextField(labelWithString: "")
@@ -481,7 +487,7 @@ final class ModifierKeyPill: NSView {
         activeRecorder?.stopRecording()
     }
 
-    init(modifier: SwishModifierMask, onChange: @escaping (SwishModifierMask) -> Void) {
+    init(modifier: GestureModifierMask, onChange: @escaping (GestureModifierMask) -> Void) {
         self.modifier = modifier.singleKey
         self.onChange = onChange
         super.init(frame: .zero)
@@ -611,7 +617,7 @@ final class ModifierKeyPill: NSView {
 
             case .flagsChanged:
                 let flags = event.modifierFlags.intersection([.control, .option, .shift, .command, .function])
-                var picked: SwishModifierMask = []
+                var picked: GestureModifierMask = []
                 if flags.contains(.control) { picked = .control }
                 else if flags.contains(.option) { picked = .option }
                 else if flags.contains(.shift) { picked = .shift }
@@ -771,7 +777,7 @@ final class SettingsSliderRow: NSView {
     }
 }
 
-// MARK: - Pill-Shaped Editable Numeric Input (Alcove Duration Style)
+// MARK: - Pill-Shaped Editable Numeric Input
 
 @MainActor
 private final class FocusAwareTextField: NSTextField {
@@ -1251,7 +1257,7 @@ final class SettingsPopupRow: NSView {
     private let pickerButton = ActionPillButton()
     var onSelectIndex: ((Int) -> Void)?
 
-    init(title: String, items: [String]) {
+    init(title: String, items: [String], infoPopoverText: String? = nil) {
         self.items = items
         super.init(frame: .zero)
         let row = NSStackView()
@@ -1269,6 +1275,11 @@ final class SettingsPopupRow: NSView {
         let spacer = NSView()
         spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
         row.addArrangedSubview(spacer)
+
+        if let infoPopoverText {
+            let infoBtn = InfoHoverPopoverButton(infoText: infoPopoverText)
+            row.addArrangedSubview(infoBtn)
+        }
 
         if let first = items.first {
             pickerButton.setText(first)
@@ -1322,7 +1333,7 @@ final class SettingsPopupRow: NSView {
 // MARK: - Clickable Hairline Glass Tooltip Icon Toggle (Click to Enable/Disable Action)
 
 @MainActor
-final class SwishIconToggleButton: NSView {
+final class GestureIconToggleButton: NSView {
     private let imageView = NSImageView()
     private let imageProvider: (Bool) -> NSImage
     private var isEnabledState: Bool
@@ -1409,28 +1420,28 @@ final class SwishIconToggleButton: NSView {
     }
 }
 
-// MARK: - Alcove-Style Swish Visual Action Row (Clickable Tooltip Toggle + Modifier Pill + Slide-Out Slider)
+// MARK: - Window Gesture Visual Action Row (Clickable Tooltip Toggle + Modifier Pill + Slide-Out Slider)
 
 @MainActor
-final class SwishActionRow: NSView {
+final class WindowGestureActionRow: NSView {
     private static let almostMaxStops: [Int] = [60, 65, 70, 75, 80, 85, 90, 95]
 
-    private var iconToggle: SwishIconToggleButton!
+    private var iconToggle: GestureIconToggleButton!
     private var modPill: ModifierKeyPill!
     private let titleLbl = NSTextField(labelWithString: "")
     private let pickerButton = ActionPillButton()
     private let sliderDrawer = NSView()
     private let sizeSlider = NSSlider()
 
-    private let options: [SwishAction]
-    private var binding: SwishActionBinding
-    private let onUpdate: (SwishActionBinding) -> Void
+    private let options: [WindowGestureAction]
+    private var binding: WindowGestureBinding
+    private let onUpdate: (WindowGestureBinding) -> Void
 
     init(
         title: String,
-        binding: SwishActionBinding,
-        options: [SwishAction],
-        onUpdate: @escaping (SwishActionBinding) -> Void
+        binding: WindowGestureBinding,
+        options: [WindowGestureAction],
+        onUpdate: @escaping (WindowGestureBinding) -> Void
     ) {
         self.options = options
         self.binding = binding
@@ -1450,11 +1461,11 @@ final class SwishActionRow: NSView {
         mainRow.spacing = 10
         mainRow.translatesAutoresizingMaskIntoConstraints = false
 
-        iconToggle = SwishIconToggleButton(
+        iconToggle = GestureIconToggleButton(
             isEnabled: binding.enabled,
             imageProvider: { [weak self] disabled in
                 let act = self?.binding.action ?? binding.action
-                return BespokeGlyphs.swishActionIcon(
+                return BespokeGlyphs.windowGestureIcon(
                     for: act, size: CGSize(width: 28, height: 20), context: .settingsRow,
                     isDisabled: disabled
                 )
@@ -1596,7 +1607,7 @@ final class SwishActionRow: NSView {
             )
             item.target = self
             item.representedObject = act.rawValue
-            item.image = BespokeGlyphs.swishActionIcon(
+            item.image = BespokeGlyphs.windowGestureIcon(
                 for: act, size: CGSize(width: 22, height: 16), context: .menuIcon)
             if act == binding.action { item.state = .on }
             menu.addItem(item)
@@ -1610,7 +1621,7 @@ final class SwishActionRow: NSView {
 
     @objc private func picked(_ sender: NSMenuItem) {
         guard let raw = sender.representedObject as? String,
-            let act = SwishAction(rawValue: raw)
+            let act = WindowGestureAction(rawValue: raw)
         else { return }
         binding.action = act
         binding.enabled = true
@@ -1622,21 +1633,21 @@ final class SwishActionRow: NSView {
     }
 }
 
-// MARK: - Swish Group Row (Quarters / Thirds / Sixths / Screens — Click Tooltip Icon to Toggle)
+// MARK: - Window Gesture Group Row (Quarters / Thirds / Sixths / Screens — Click Tooltip Icon to Toggle)
 
 @MainActor
-final class SwishGroupRow: NSView {
-    private var iconToggle: SwishIconToggleButton!
+final class WindowGestureGroupRow: NSView {
+    private var iconToggle: GestureIconToggleButton!
     private var modPill: ModifierKeyPill!
     private let titleLbl = NSTextField(labelWithString: "")
-    private var group: SwishGroupBinding
-    private let onUpdate: (SwishGroupBinding) -> Void
+    private var group: WindowGestureGroupBinding
+    private let onUpdate: (WindowGestureGroupBinding) -> Void
 
     init(
         title: String,
-        group: SwishGroupBinding,
+        group: WindowGestureGroupBinding,
         imageProvider: @escaping (Bool) -> NSImage,
-        onUpdate: @escaping (SwishGroupBinding) -> Void
+        onUpdate: @escaping (WindowGestureGroupBinding) -> Void
     ) {
         self.group = group
         self.onUpdate = onUpdate
@@ -1649,7 +1660,7 @@ final class SwishGroupRow: NSView {
         row.translatesAutoresizingMaskIntoConstraints = false
         addSubview(row)
 
-        iconToggle = SwishIconToggleButton(
+        iconToggle = GestureIconToggleButton(
             isEnabled: group.enabled,
             imageProvider: imageProvider,
             onToggle: { [weak self] on in
@@ -1695,7 +1706,7 @@ final class SwishGroupRow: NSView {
     }
 }
 
-/// Compact Alcove-style translucent capsule pill button with subtle chevron for action/modifier menus.
+/// Compact translucent capsule pill button with subtle chevron for action/modifier menus.
 @MainActor
 final class ActionPillButton: NSView {
     var onClick: (() -> Void)?
@@ -1796,7 +1807,7 @@ final class ActionPillButton: NSView {
     }
 }
 
-// MARK: - Monochrome Glyph Card Picker (Alcove Style)
+// MARK: - Monochrome Glyph Card Picker
 
 @MainActor
 final class SettingsCardPicker: NSView {
@@ -1938,7 +1949,7 @@ final class SettingsCardPicker: NSView {
     }
 }
 
-// MARK: - Sidebar Item Button (Alcove Style)
+// MARK: - Sidebar Item Button
 
 @MainActor
 final class SidebarRowButton: NSView {
@@ -2026,6 +2037,7 @@ enum SettingsSection: Int, CaseIterable {
     case display
     case menuBar
     case stats
+    case tools
 
     var title: String {
         switch self {
@@ -2036,6 +2048,7 @@ enum SettingsSection: Int, CaseIterable {
         case .display: "Display"
         case .menuBar: "Menu Bar"
         case .stats: "Stats"
+        case .tools: "Tools"
         }
     }
 
@@ -2048,6 +2061,7 @@ enum SettingsSection: Int, CaseIterable {
         case .display: "sun.max.fill"
         case .menuBar: "menubar.rectangle"
         case .stats: "chart.xyaxis.line"
+        case .tools: "wrench.and.screwdriver.fill"
         }
     }
 
@@ -2060,6 +2074,7 @@ enum SettingsSection: Int, CaseIterable {
         case .display: NSColor(calibratedRed: 1.00, green: 0.62, blue: 0.04, alpha: 1)
         case .menuBar: NSColor(calibratedRed: 0.19, green: 0.82, blue: 0.35, alpha: 1)
         case .stats: NSColor(calibratedRed: 0.20, green: 0.72, blue: 0.88, alpha: 1)
+        case .tools: NSColor(calibratedRed: 0.96, green: 0.45, blue: 0.28, alpha: 1)
         }
     }
 }

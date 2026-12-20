@@ -4,32 +4,32 @@ import Carbon.HIToolbox
 import CoreGraphics
 
 @_silgen_name("CGSMainConnectionID")
-private func swishSpaceMainConnectionID() -> UInt32
+private func windowSpaceMainConnectionID() -> UInt32
 
 @_silgen_name("CGSCopyManagedDisplaySpaces")
-private func swishCopyManagedDisplaySpaces(_ cid: UInt32) -> Unmanaged<CFArray>?
+private func windowCopyManagedDisplaySpaces(_ cid: UInt32) -> Unmanaged<CFArray>?
 
-private let swishEventMask: CGEventMask =
+private let windowGestureEventMask: CGEventMask =
     (1 << CGEventType.scrollWheel.rawValue)
     | (1 << UInt64(29))  // kCGSEventGesture
     | (1 << CGEventType.keyDown.rawValue)
 
-/// Titlebar-only two-finger window manager (Swish replacement):
+/// Titlebar and Dock two-finger window gesture manager:
 /// - Coalesced, time-bounded (~60ms) live active window movement with zero backlog
 /// - Latched active gesture tracking (never cancels mid-swipe across center; only cancels
 ///   when fingers rest still for `cancelTimeoutSeconds` or on `Esc`)
 /// - Connected grid drag-chaining for Thirds (1/3 ↔ 2/3) and Sixths (1/6 ↔ 2/6 ↔ 4/6)
 /// - Two-stage Double Pinch In (Pinch in → stop/rebound → pinch in more → Quit)
 /// - Hairline Glass cursor-replacing tooltip + 2-finger double-tap Restore / Center
-enum SwishController {
+enum WindowGestureController {
     @MainActor private static var store: SettingsStore?
     @MainActor private static var screenObserver: NSObjectProtocol?
-    private static let worker = SwishWorker()
+    private static let worker = WindowGestureWorker()
 
     @MainActor
     static func start(store: SettingsStore) {
         self.store = store
-        store.onSwishChange = { apply() }
+        store.onWindowGestureChange = { apply() }
         if screenObserver == nil {
             screenObserver = NotificationCenter.default.addObserver(
                 forName: NSApplication.didChangeScreenParametersNotification,
@@ -53,28 +53,28 @@ enum SwishController {
     @MainActor
     static func pauseForSleep() {
         worker.reset()
-        SwishTooltip.shared.hide(preserveFlash: false)
+        WindowGestureTooltip.shared.hide(preserveFlash: false)
     }
 
     @MainActor
     static func apply() {
-        let config = store?.swishConfig ?? SwishConfig()
+        let config = store?.windowGestureConfig ?? WindowGestureConfig()
         let active = config.enabled && AccessibilityMonitor.shared.isTrusted
         worker.configure(config: config, active: active)
         if active {
             UnifiedEventTap.shared.setSlot(
-                .swish,
-                mask: swishEventMask,
+                .windowGestures,
+                mask: windowGestureEventMask,
                 handler: { type, event in worker.handleTapEvent(type: type, event: event) },
                 onDisabled: { worker.reset() }
             )
-            MultitouchStream.shared.register(id: "swish") { frame in
+            MultitouchStream.shared.register(id: "window-gestures") { frame in
                 worker.handleFrame(frame)
             }
         } else {
-            MultitouchStream.shared.unregister(id: "swish")
-            UnifiedEventTap.shared.removeSlot(.swish)
-            SwishTooltip.shared.hide(preserveFlash: false)
+            MultitouchStream.shared.unregister(id: "window-gestures")
+            UnifiedEventTap.shared.removeSlot(.windowGestures)
+            WindowGestureTooltip.shared.hide(preserveFlash: false)
         }
     }
 
@@ -96,7 +96,7 @@ enum SwishController {
 
 // MARK: - Background Gesture & Coalesced Window Mover
 
-private final class SwishWorker: @unchecked Sendable {
+private final class WindowGestureWorker: @unchecked Sendable {
     private enum FastPhase: UInt8 {
         case idle
         case resolving
@@ -104,10 +104,10 @@ private final class SwishWorker: @unchecked Sendable {
         case tracking
     }
 
-    private let queue = DispatchQueue(label: "com.bespoke.app.swish", qos: .userInteractive)
-    private let moveQueue = DispatchQueue(label: "com.bespoke.app.swish.move", qos: .userInteractive)
+    private let queue = DispatchQueue(label: "com.bespoke.app.window-gestures", qos: .userInteractive)
+    private let moveQueue = DispatchQueue(label: "com.bespoke.app.window-gestures.move", qos: .userInteractive)
     private let spaceMoveQueue = DispatchQueue(
-        label: "com.bespoke.app.swish.space", qos: .userInteractive)
+        label: "com.bespoke.app.window-gestures.space", qos: .userInteractive)
     private let flagLock = UnfairLock()
     private var _isSuppressingScroll = false
     private var _fastPhase: FastPhase = .idle
@@ -122,9 +122,11 @@ private final class SwishWorker: @unchecked Sendable {
     private let selfPID = ProcessInfo.processInfo.processIdentifier
 
     // Accessed strictly on `queue`.
-    private var config = SwishConfig()
+    private var config = WindowGestureConfig()
     private var active = false
     private var cachedScreens: [CGRect] = []
+    private var cachedDockPID: pid_t = 0
+    private var cachedDockAXApp: AXUIElement?
     private var cancelWorkItem: DispatchWorkItem?
     private var lastSyncedFastPhase: FastPhase = .idle
     private var phase: Phase = .idle {
@@ -141,8 +143,8 @@ private final class SwishWorker: @unchecked Sendable {
             }
         }
     }
-    private let doubleTapDetector = SwishDoubleTapDetector()
-    private var savedFrames: [CGWindowID: SwishSavedFrameRecord] = [:]
+    private let doubleTapDetector = GestureDoubleTapDetector()
+    private var savedFrames: [CGWindowID: SavedWindowFrameRecord] = [:]
     private var savedOrder: [CGWindowID] = []
 
     private enum Phase {
@@ -160,7 +162,7 @@ private final class SwishWorker: @unchecked Sendable {
     }
 
     private struct Tracking {
-        var window: ResolvedWindow
+        var target: ResolvedTarget
         var startCX: Float
         var startCY: Float
         var startDist: Float
@@ -172,16 +174,34 @@ private final class SwishWorker: @unchecked Sendable {
         var maxMove: Float
         var minPinch: Float
         var maxPinch: Float
-        var pinchTracker: SwishPinchTracker
-        var gridStepper: SwishGridStepper?
-        var quarterStepper: SwishQuarterStepper?
-        var currentGesture: SwishGesture?
-        var currentResolved: SwishResolvedAction
-        var lastHeldMods: SwishModifierMask
+        var pinchTracker: GesturePinchTracker
+        var gridStepper: WindowGridStepper?
+        var currentGesture: WindowGesture?
+        var currentResolved: ResolvedWindowGesture
+        var lastHeldMods: GestureModifierMask
         var lastAppliedFrame: CGRect
         var didLiveMove: Bool
-        var previousSavedRecord: SwishSavedFrameRecord?
+        var previousSavedRecord: SavedWindowFrameRecord?
         var targetScreenFrame: CGRect?
+    }
+
+    private enum ResolvedTarget {
+        case window(ResolvedWindow)
+        case dockApp(pid: pid_t)
+
+        var window: ResolvedWindow? {
+            if case .window(let w) = self { return w }
+            return nil
+        }
+
+        var doubleTapKey: CGWindowID {
+            switch self {
+            case .window(let w):
+                return w.windowID
+            case .dockApp(let pid):
+                return 0x8000_0000 | (UInt32(bitPattern: pid) & 0x7FFF_FFFF)
+            }
+        }
     }
 
     private struct ResolvedWindow {
@@ -190,6 +210,7 @@ private final class SwishWorker: @unchecked Sendable {
         var axWindow: AXUIElement?
         var currentFrame: CGRect
         var visibleScreenFrame: CGRect
+        var isResizable: Bool
     }
 
     init() {
@@ -198,7 +219,7 @@ private final class SwishWorker: @unchecked Sendable {
         self.systemWide = sys
     }
 
-    func configure(config: SwishConfig, active: Bool) {
+    func configure(config: WindowGestureConfig, active: Bool) {
         queue.async { [self] in
             self.config = config
             self.active = active
@@ -252,11 +273,14 @@ private final class SwishWorker: @unchecked Sendable {
                 _fastPhase = .resolving
                 return true
             case .resolving:
-                // Only dispatch if fingers lifted so we never miss a quick tap release.
+                // Dispatch if fingers lifted OR a 3rd finger landed so quick taps and 3-finger
+                // swipes are never delayed while hit-testing finishes.
+                var activeCount = 0
                 for c in frame.contacts where c.state.isActive {
-                    return false
+                    activeCount += 1
+                    if activeCount > 2 { return true }
                 }
-                return true
+                return activeCount < 2
             case .ignored:
                 // Zero-allocation fast-path during normal 2-finger scroll/pinch outside titlebars:
                 // stays completely on the multitouch thread (0 queue.async wakeups) until all fingers lift.
@@ -274,7 +298,7 @@ private final class SwishWorker: @unchecked Sendable {
         }
     }
 
-    /// Coalesced cursor-position update so SwishTooltip never blasts `@MainActor` at 120 Hz.
+    /// Coalesced cursor-position update so WindowGestureTooltip never blasts `@MainActor` at 120 Hz.
     private func scheduleTooltipCursorSync() {
         let shouldDispatch: Bool = flagLock.withLock {
             if _tooltipMovePending { return false }
@@ -284,7 +308,7 @@ private final class SwishWorker: @unchecked Sendable {
         guard shouldDispatch else { return }
         DispatchQueue.main.async { [weak self] in
             self?.flagLock.withLock { self?._tooltipMovePending = false }
-            SwishTooltip.shared.updatePositionToLiveCursor()
+            WindowGestureTooltip.shared.updatePositionToLiveCursor()
         }
     }
 
@@ -305,7 +329,7 @@ private final class SwishWorker: @unchecked Sendable {
         phase = .idle
         doubleTapDetector.reset()
         setSuppressingScroll(false)
-        DispatchQueue.main.async { SwishTooltip.shared.hide(preserveFlash: false) }
+        DispatchQueue.main.async { WindowGestureTooltip.shared.hide(preserveFlash: false) }
     }
 
     private func abortActiveGestureLocked() {
@@ -316,7 +340,7 @@ private final class SwishWorker: @unchecked Sendable {
         setSuppressingScroll(false)
         let haptics = config.hapticsEnabled
         DispatchQueue.main.async {
-            SwishTooltip.shared.hide(preserveFlash: false)
+            WindowGestureTooltip.shared.hide(preserveFlash: false)
             if haptics {
                 NSHapticFeedbackManager.defaultPerformer.perform(.generic, performanceTime: .now)
             }
@@ -327,7 +351,8 @@ private final class SwishWorker: @unchecked Sendable {
     }
 
     private func restorePreGestureLocked(_ tracking: Tracking, animate: Bool? = nil) {
-        let winID = tracking.window.windowID
+        guard let window = tracking.target.window else { return }
+        let winID = window.windowID
         if let prev = tracking.previousSavedRecord {
             savedFrames[winID] = prev
         } else {
@@ -335,11 +360,28 @@ private final class SwishWorker: @unchecked Sendable {
             savedOrder.removeAll { $0 == winID }
         }
         scheduleWindowMove(
-            window: tracking.window,
+            window: window,
             from: tracking.lastAppliedFrame,
-            to: tracking.window.currentFrame,
+            to: window.currentFrame,
             animate: animate ?? config.animateResize
         )
+    }
+
+    private func resolveBindingLocked(
+        for gesture: WindowGesture,
+        heldModifiers: GestureModifierMask,
+        target: ResolvedTarget
+    ) -> ResolvedWindowGesture {
+        switch target {
+        case .window(let win):
+            let resolved = config.resolveBinding(for: gesture, heldModifiers: heldModifiers)
+            if !win.isResizable && resolved.action.changesWindowSize {
+                return .none
+            }
+            return resolved
+        case .dockApp:
+            return config.resolveDockBinding(for: gesture, heldModifiers: heldModifiers)
+        }
     }
 
     private func scheduleCancelTimeoutLocked() {
@@ -370,7 +412,7 @@ private final class SwishWorker: @unchecked Sendable {
                 return
             }
             guard let cursor = CGEvent(source: nil)?.location,
-                let resolved = resolveTitlebarWindow(at: cursor)
+                let resolved = resolveTarget(at: cursor)
             else {
                 phase = .ignored
                 return
@@ -382,9 +424,11 @@ private final class SwishWorker: @unchecked Sendable {
                 contacts[0].id: (contacts[0].x, contacts[0].y),
                 contacts[1].id: (contacts[1].x, contacts[1].y),
             ]
+            let initialFrame = resolved.window?.currentFrame ?? .zero
+            let prevSaved = resolved.window.flatMap { savedFrames[$0.windowID] }
             phase = .tracking(
                 Tracking(
-                    window: resolved,
+                    target: resolved,
                     startCX: cx,
                     startCY: cy,
                     startDist: dist,
@@ -396,16 +440,15 @@ private final class SwishWorker: @unchecked Sendable {
                     maxMove: 0,
                     minPinch: 1,
                     maxPinch: 1,
-                    pinchTracker: SwishPinchTracker(),
+                    pinchTracker: GesturePinchTracker(),
                     gridStepper: nil,
-                    quarterStepper: nil,
                     currentGesture: nil,
                     currentResolved: .none,
-                    lastHeldMods: SwishModifierMask.from(
+                    lastHeldMods: GestureModifierMask.from(
                         cgFlags: CGEventSource.flagsState(.combinedSessionState)),
-                    lastAppliedFrame: resolved.currentFrame,
+                    lastAppliedFrame: initialFrame,
                     didLiveMove: false,
-                    previousSavedRecord: savedFrames[resolved.windowID],
+                    previousSavedRecord: prevSaved,
                     targetScreenFrame: nil
                 ))
 
@@ -421,7 +464,7 @@ private final class SwishWorker: @unchecked Sendable {
             if contacts.count < 2 {
                 cancelTimerLocked()
                 let action = tracking.currentResolved.action
-                let window = tracking.window
+                let target = tracking.target
                 let didLiveMove = tracking.didLiveMove
                 let lastApplied = tracking.lastAppliedFrame
                 phase = contacts.isEmpty ? .idle : .ignored
@@ -429,9 +472,9 @@ private final class SwishWorker: @unchecked Sendable {
 
                 if action != .none {
                     doubleTapDetector.reset()
-                    DispatchQueue.main.async { SwishTooltip.shared.hide(preserveFlash: false) }
+                    DispatchQueue.main.async { WindowGestureTooltip.shared.hide(preserveFlash: false) }
                     if action.isLiveGeometric {
-                        if didLiveMove {
+                        if didLiveMove, let window = target.window {
                             if action.isScreenMove {
                                 // Cross-display moves reset Restore so double-tapping on the new
                                 // display centers cleanly instead of yanking back to the old display.
@@ -449,7 +492,7 @@ private final class SwishWorker: @unchecked Sendable {
                             }
                         }
                     } else {
-                        executeDeferredActionLocked(action, on: window)
+                        executeDeferredActionLocked(action, on: target)
                     }
                 } else {
                     if didLiveMove {
@@ -457,23 +500,23 @@ private final class SwishWorker: @unchecked Sendable {
                     }
                     let duration = frame.timestamp - tracking.startTime
                     if doubleTapDetector.noteTapCompleted(
-                        windowID: window.windowID,
+                        windowID: target.doubleTapKey,
                         duration: duration,
                         maxMove: tracking.maxMove,
                         minPinch: tracking.minPinch,
                         maxPinch: tracking.maxPinch,
                         liftTimestamp: frame.timestamp)
                     {
-                        let heldMods = SwishModifierMask.from(
+                        let heldMods = GestureModifierMask.from(
                             cgFlags: CGEventSource.flagsState(.combinedSessionState))
-                        let dtResolved = config.resolveBinding(
-                            for: .doubleTap, heldModifiers: heldMods)
+                        let dtResolved = resolveBindingLocked(
+                            for: .doubleTap, heldModifiers: heldMods, target: target)
                         if dtResolved.action != .none {
-                            executeInstantActionLocked(dtResolved, on: window)
+                            executeInstantActionLocked(dtResolved, on: target)
                             return
                         }
                     }
-                    DispatchQueue.main.async { SwishTooltip.shared.hide(preserveFlash: true) }
+                    DispatchQueue.main.async { WindowGestureTooltip.shared.hide(preserveFlash: true) }
                 }
                 return
             }
@@ -512,20 +555,20 @@ private final class SwishWorker: @unchecked Sendable {
             tracking.minPinch = min(tracking.minPinch, pinchRatio)
             tracking.maxPinch = max(tracking.maxPinch, pinchRatio)
 
-            let heldMods = SwishModifierMask.from(
+            let heldMods = GestureModifierMask.from(
                 cgFlags: CGEventSource.flagsState(.combinedSessionState))
             let newlyPressedMods = heldMods.subtracting(tracking.lastHeldMods)
             tracking.lastHeldMods = heldMods
 
             // 1. Active Thirds / Sixths connected grid-span drag mode (stays latched until finger lift)
-            if var stepper = tracking.gridStepper {
+            if var stepper = tracking.gridStepper, let window = tracking.target.window {
                 if stepper.update(cx: cx, cy: cy, sensitivity: config.sensitivity) {
                     let nextSpan = stepper.currentSpan
                     tracking.gridStepper = stepper
                     scheduleCancelTimeoutLocked()
-                    let targetRect = nextSpan.frame(in: tracking.window.visibleScreenFrame)
+                    let targetRect = nextSpan.frame(in: window.visibleScreenFrame)
                     scheduleWindowMove(
-                        window: tracking.window,
+                        window: window,
                         from: tracking.lastAppliedFrame,
                         to: targetRect,
                         animate: config.animateResize
@@ -547,81 +590,7 @@ private final class SwishWorker: @unchecked Sendable {
                 return
             }
 
-            // 2. Active Quarters 2×2 corner hopper (effortless corner-to-corner flicks, NEVER Halves!)
-            //    If the user presses a modifier key (e.g. ⌃ for Sixths) just after starting the swipe,
-            //    seamlessly promote into the modifier's action instead of staying stuck in Quarters.
-            if var qStepper = tracking.quarterStepper {
-                if !newlyPressedMods.isEmpty {
-                    let qGesture: SwishGesture = switch qStepper.currentAction {
-                    case .topLeft: .topLeft
-                    case .topRight: .topRight
-                    case .bottomLeft: .bottomLeft
-                    default: .bottomRight
-                    }
-                    let promoted = config.resolveBinding(for: qGesture, heldModifiers: heldMods)
-                    if promoted.action != .none && promoted.action != qStepper.currentAction {
-                        tracking.quarterStepper = nil
-                        tracking.currentGesture = qGesture
-                        tracking.currentResolved = promoted
-                        tracking.pivotCX = cx
-                        tracking.pivotCY = cy
-                        scheduleCancelTimeoutLocked()
-                        if let stepper = SwishGridStepper(initialAction: promoted.action, cx: cx, cy: cy) {
-                            let initialSpan = stepper.currentSpan
-                            tracking.gridStepper = stepper
-                            let targetRect = initialSpan.frame(in: tracking.window.visibleScreenFrame)
-                            scheduleWindowMove(
-                                window: tracking.window,
-                                from: tracking.lastAppliedFrame,
-                                to: targetRect,
-                                animate: config.animateResize
-                            )
-                            tracking.lastAppliedFrame = targetRect
-                            tracking.didLiveMove = true
-                            emitTooltipAndHaptic(
-                                action: promoted.action,
-                                normalizedRegion: nil,
-                                gridSpan: initialSpan
-                            )
-                            phase = .tracking(tracking)
-                            return
-                        }
-                    }
-                }
-
-                if qStepper.update(cx: cx, cy: cy, sensitivity: config.sensitivity) {
-                    let nextAction = qStepper.currentAction
-                    tracking.quarterStepper = qStepper
-                    tracking.currentResolved = SwishResolvedAction(
-                        action: nextAction, almostMaxPercent: tracking.currentResolved.almostMaxPercent)
-                    scheduleCancelTimeoutLocked()
-                    if let result = computeLiveTargetLocked(for: tracking.currentResolved, tracking: &tracking) {
-                        let endNorm = normalizedRect(result.target, in: result.screenVisible)
-                        scheduleWindowMove(
-                            window: tracking.window,
-                            from: tracking.lastAppliedFrame,
-                            to: result.target,
-                            animate: config.animateResize
-                        )
-                        tracking.lastAppliedFrame = result.target
-                        tracking.didLiveMove = true
-                        emitTooltipAndHaptic(
-                            action: nextAction,
-                            normalizedRegion: endNorm,
-                            gridSpan: nil
-                        )
-                    }
-                } else {
-                    tracking.quarterStepper = qStepper
-                    if config.showTooltips {
-                        scheduleTooltipCursorSync()
-                    }
-                }
-                phase = .tracking(tracking)
-                return
-            }
-
-            // 3. Two-stage Pinch In (Pinch in → stop/rebound → pinch in more → Quit)
+            // 2. Two-stage Pinch In (Pinch in → stop/rebound → pinch in more → Quit)
             let pinchStage = tracking.pinchTracker.process(
                 dist: dist,
                 startDist: tracking.startDist,
@@ -629,24 +598,18 @@ private final class SwishWorker: @unchecked Sendable {
                 sensitivity: config.sensitivity
             )
 
-            // Edge-clamped dynamic pivot: once a cardinal gesture engages, follow excess coasting
-            // so redirecting to another direction takes only a short flick instead of crossing back
-            // over the original touchdown origin.
+            // Unified coasting-clamped pivot for BOTH cardinals and quarters so redirecting out
+            // of any corner or cardinal to any other gesture responds in a single short flick.
             let dx: Float
             let dy: Float
             if let activeGesture = tracking.currentGesture, tracking.currentResolved.action != .none {
-                switch activeGesture {
-                case .left:
-                    if cx < tracking.pivotCX { tracking.pivotCX = cx }
-                case .right:
-                    if cx > tracking.pivotCX { tracking.pivotCX = cx }
-                case .up:
-                    if cy > tracking.pivotCY { tracking.pivotCY = cy }
-                case .down:
-                    if cy < tracking.pivotCY { tracking.pivotCY = cy }
-                default:
-                    break
-                }
+                WindowGestureSteering.advancePivotForCoasting(
+                    activeGesture: activeGesture,
+                    cx: cx,
+                    cy: cy,
+                    pivotCX: &tracking.pivotCX,
+                    pivotCY: &tracking.pivotCY
+                )
                 dx = cx - tracking.pivotCX
                 dy = cy - tracking.pivotCY
             } else {
@@ -654,25 +617,44 @@ private final class SwishWorker: @unchecked Sendable {
                 dy = rawDY
             }
 
-            var gesture: SwishGesture?
+            var gesture: WindowGesture?
             if pinchStage == .secondPinch {
-                let twice = config.resolveBinding(for: .pinchInTwice, heldModifiers: heldMods)
+                let twice = resolveBindingLocked(
+                    for: .pinchInTwice, heldModifiers: heldMods, target: tracking.target)
                 gesture = (twice.action != .none) ? .pinchInTwice : .pinchIn
             } else if pinchStage == .firstPinch || pinchStage == .armedForSecond {
                 gesture = .pinchIn
+            } else if let activeGesture = tracking.currentGesture,
+                tracking.currentResolved.action != .none
+            {
+                let target = tracking.target
+                gesture = WindowGestureSteering.steer(
+                    activeGesture: activeGesture,
+                    rawDX: rawDX,
+                    rawDY: rawDY,
+                    pivotDX: dx,
+                    pivotDY: dy,
+                    pinchRatio: pinchRatio,
+                    pinchDelta: pinchDelta,
+                    sensitivity: config.sensitivity,
+                    canResolve: { cand in
+                        self.resolveBindingLocked(
+                            for: cand, heldModifiers: heldMods, target: target
+                        ).action != .none
+                    }
+                )
             } else {
-                let candidate = SwishGestureClassifier.classify(
+                let candidate = WindowGestureClassifier.classify(
                     dx: dx, dy: dy, pinchRatio: pinchRatio, pinchDelta: pinchDelta,
                     sensitivity: config.sensitivity)
                 if let candidate {
                     // For initial pre-trigger swipes (non-pinch), verify both fingers moved coherently
                     // so uneven taps and 1-finger rolls never misfire at high sensitivity.
-                    if tracking.currentResolved.action == .none,
-                        candidate != .pinchIn, candidate != .pinchOut,
+                    if candidate != .pinchIn, candidate != .pinchOut,
                         let s0 = tracking.startFingers[contacts[0].id],
                         let s1 = tracking.startFingers[contacts[1].id]
                     {
-                        let coherent = SwishGestureClassifier.isCoherentTwoFingerSwipe(
+                        let coherent = WindowGestureClassifier.isCoherentTwoFingerSwipe(
                             dx: dx, dy: dy,
                             f0dx: contacts[0].x - s0.0, f0dy: contacts[0].y - s0.1,
                             f1dx: contacts[1].x - s1.0, f1dy: contacts[1].y - s1.1,
@@ -685,14 +667,16 @@ private final class SwishWorker: @unchecked Sendable {
                 }
             }
 
-            // If a modifier key was pressed slightly *after* an unmodified cardinal swipe (e.g.
-            // Left Half / Minimize) already started, immediately re-resolve using the active direction.
+            // If a modifier key was pressed slightly *after* an unmodified swipe (cardinal or
+            // quarter) already started, immediately re-resolve using the active direction.
             if gesture == nil, !newlyPressedMods.isEmpty, let activeGesture = tracking.currentGesture {
                 gesture = activeGesture
             }
 
-            let resolved: SwishResolvedAction =
-                gesture.map { config.resolveBinding(for: $0, heldModifiers: heldMods) } ?? .none
+            let resolved: ResolvedWindowGesture =
+                gesture.map {
+                    resolveBindingLocked(for: $0, heldModifiers: heldMods, target: tracking.target)
+                } ?? .none
 
             // Latched gesture guard: once engaged, passing across center (nil / .none) NEVER cancels.
             if resolved.action == .none && tracking.currentResolved.action != .none {
@@ -717,42 +701,31 @@ private final class SwishWorker: @unchecked Sendable {
                 scheduleCancelTimeoutLocked()
 
                 var endStateNorm: CGRect?
-                var activeGridSpan: SwishGridSpan?
+                var activeGridSpan: WindowGridSpan?
 
-                // Thirds / Sixths connected drag-chaining; Quarters strict 2×2 corner hopping
-                if let stepper = SwishGridStepper(initialAction: action, cx: cx, cy: cy) {
+                // Thirds / Sixths connected drag-chaining; Quarters & Cardinals use unified steering
+                if let window = tracking.target.window,
+                    let stepper = WindowGridStepper(initialAction: action, cx: cx, cy: cy)
+                {
                     let initialSpan = stepper.currentSpan
                     tracking.gridStepper = stepper
                     activeGridSpan = initialSpan
-                    let targetRect = initialSpan.frame(in: tracking.window.visibleScreenFrame)
+                    let targetRect = initialSpan.frame(in: window.visibleScreenFrame)
                     scheduleWindowMove(
-                        window: tracking.window,
+                        window: window,
                         from: tracking.lastAppliedFrame,
                         to: targetRect,
                         animate: config.animateResize
                     )
                     tracking.lastAppliedFrame = targetRect
                     tracking.didLiveMove = true
-                } else if let qStepper = SwishQuarterStepper(initialAction: action, cx: cx, cy: cy) {
-                    tracking.quarterStepper = qStepper
-                    if let result = computeLiveTargetLocked(for: resolved, tracking: &tracking) {
-                        endStateNorm = normalizedRect(result.target, in: result.screenVisible)
-                        scheduleWindowMove(
-                            window: tracking.window,
-                            from: tracking.lastAppliedFrame,
-                            to: result.target,
-                            animate: config.animateResize
-                        )
-                        tracking.lastAppliedFrame = result.target
-                        tracking.didLiveMove = true
-                    }
-                } else if action.isLiveGeometric {
+                } else if action.isLiveGeometric, let window = tracking.target.window {
                     if let result = computeLiveTargetLocked(for: resolved, tracking: &tracking) {
                         if !action.isScreenMove {
                             endStateNorm = normalizedRect(result.target, in: result.screenVisible)
                         }
                         scheduleWindowMove(
-                            window: tracking.window,
+                            window: window,
                             from: tracking.lastAppliedFrame,
                             to: result.target,
                             animate: config.animateResize
@@ -760,9 +733,9 @@ private final class SwishWorker: @unchecked Sendable {
                         tracking.lastAppliedFrame = result.target
                         tracking.didLiveMove = true
                     }
-                } else if tracking.didLiveMove {
+                } else if tracking.didLiveMove, let window = tracking.target.window {
                     restorePreGestureLocked(tracking)
-                    tracking.lastAppliedFrame = tracking.window.currentFrame
+                    tracking.lastAppliedFrame = window.currentFrame
                     tracking.didLiveMove = false
                 }
 
@@ -780,9 +753,9 @@ private final class SwishWorker: @unchecked Sendable {
     }
 
     private func emitTooltipAndHaptic(
-        action: SwishAction,
+        action: WindowGestureAction,
         normalizedRegion: CGRect?,
-        gridSpan: SwishGridSpan?
+        gridSpan: WindowGridSpan?
     ) {
         let showTooltip = config.showTooltips
         let hideCursor = config.hideCursor
@@ -790,7 +763,7 @@ private final class SwishWorker: @unchecked Sendable {
         let cancelDuration = config.cancelTimeoutSeconds
         DispatchQueue.main.async {
             if showTooltip {
-                SwishTooltip.shared.show(
+                WindowGestureTooltip.shared.show(
                     action: action,
                     hideCursor: hideCursor,
                     cancelDuration: cancelDuration,
@@ -805,25 +778,26 @@ private final class SwishWorker: @unchecked Sendable {
     }
 
     private func computeLiveTargetLocked(
-        for resolved: SwishResolvedAction, tracking: inout Tracking
+        for resolved: ResolvedWindowGesture, tracking: inout Tracking
     ) -> (target: CGRect, screenVisible: CGRect)? {
+        guard let win = tracking.target.window else { return nil }
         let action = resolved.action
-        let win = tracking.window
         if action.isScreenMove {
             guard
-                let dest = SwishGeometry.adjacentDisplay(
+                let dest = WindowSnapGeometry.adjacentDisplay(
                     from: win.visibleScreenFrame, in: cachedScreens, direction: action)
             else { return nil }
             tracking.targetScreenFrame = dest
-            let target = SwishGeometry.frameOnOtherDisplay(
+            let target = WindowSnapGeometry.frameOnOtherDisplay(
                 currentFrame: win.currentFrame,
                 sourceVisible: win.visibleScreenFrame,
-                destVisible: dest
+                destVisible: dest,
+                preserveSize: !win.isResizable
             )
             return (target, dest)
         }
         if action == .restoreOrCenter {
-            let restore = SwishRestoreTarget.resolve(
+            let restore = WindowRestoreTarget.resolve(
                 savedRecord: tracking.previousSavedRecord,
                 currentFrame: win.currentFrame,
                 visibleFrame: win.visibleScreenFrame
@@ -831,7 +805,7 @@ private final class SwishWorker: @unchecked Sendable {
             return (restore.target, win.visibleScreenFrame)
         }
         guard
-            let target = SwishGeometry.targetFrame(
+            let target = WindowSnapGeometry.targetFrame(
                 for: action,
                 currentFrame: win.currentFrame,
                 visibleFrame: win.visibleScreenFrame,
@@ -850,36 +824,252 @@ private final class SwishWorker: @unchecked Sendable {
         return CGRect(x: x, y: y, width: w, height: h)
     }
 
-    // MARK: - Titlebar Hit-Testing
+    // MARK: - Dock & Titlebar Hit-Testing (Zero-Bridging CFArray Inspection)
 
-    private func resolveTitlebarWindow(at cursor: CGPoint) -> ResolvedWindow? {
+    private static func cfInt(_ dict: CFDictionary, _ key: CFString) -> Int? {
+        guard let raw = CFDictionaryGetValue(dict, Unmanaged.passUnretained(key).toOpaque()) else {
+            return nil
+        }
+        let cfNum = Unmanaged<CFTypeRef>.fromOpaque(raw).takeUnretainedValue()
+        guard CFGetTypeID(cfNum) == CFNumberGetTypeID() else { return nil }
+        var val = 0
+        return CFNumberGetValue(unsafeBitCast(cfNum, to: CFNumber.self), .intType, &val) ? val : nil
+    }
+
+    private static func cfDouble(_ dict: CFDictionary, _ key: CFString) -> Double? {
+        guard let raw = CFDictionaryGetValue(dict, Unmanaged.passUnretained(key).toOpaque()) else {
+            return nil
+        }
+        let cfNum = Unmanaged<CFTypeRef>.fromOpaque(raw).takeUnretainedValue()
+        guard CFGetTypeID(cfNum) == CFNumberGetTypeID() else { return nil }
+        var val = 0.0
+        return CFNumberGetValue(unsafeBitCast(cfNum, to: CFNumber.self), .doubleType, &val)
+            ? val : nil
+    }
+
+    private static func cfString(_ dict: CFDictionary, _ key: CFString) -> String? {
+        guard let raw = CFDictionaryGetValue(dict, Unmanaged.passUnretained(key).toOpaque()) else {
+            return nil
+        }
+        let cfObj = Unmanaged<CFTypeRef>.fromOpaque(raw).takeUnretainedValue()
+        guard CFGetTypeID(cfObj) == CFStringGetTypeID() else { return nil }
+        return unsafeBitCast(cfObj, to: CFString.self) as String
+    }
+
+    private static func cfBounds(_ dict: CFDictionary) -> CGRect? {
+        guard let raw = CFDictionaryGetValue(dict, Unmanaged.passUnretained(kCGWindowBounds).toOpaque())
+        else { return nil }
+        let cfObj = Unmanaged<CFTypeRef>.fromOpaque(raw).takeUnretainedValue()
+        guard CFGetTypeID(cfObj) == CFDictionaryGetTypeID() else { return nil }
+        return CGRect(dictionaryRepresentation: unsafeBitCast(cfObj, to: CFDictionary.self))
+    }
+
+    private func resolveTarget(at cursor: CGPoint) -> ResolvedTarget? {
         guard
-            let list = CGWindowListCopyWindowInfo(
+            let cfList = CGWindowListCopyWindowInfo(
                 [.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
-                as? [[String: Any]]
         else { return nil }
 
-        for info in list {
-            guard (info[kCGWindowLayer as String] as? Int) == 0 else { continue }
-            if let alpha = info[kCGWindowAlpha as String] as? Double, alpha < 0.05 { continue }
+        if config.dockGesturesEnabled, let dockPID = resolveDockApp(at: cursor, windowList: cfList) {
+            return .dockApp(pid: dockPID)
+        }
+        if let window = resolveTitlebarWindow(at: cursor, windowList: cfList) {
+            return .window(window)
+        }
+        return nil
+    }
+
+    private func resolveDockApp(at cursor: CGPoint, windowList: CFArray) -> pid_t? {
+        let dockLevel = Int(CGWindowLevelForKey(.dockWindow))
+        let count = CFArrayGetCount(windowList)
+        var dockPID: pid_t?
+        for i in 0..<count {
+            guard let ptr = CFArrayGetValueAtIndex(windowList, i) else { continue }
+            let info = unsafeBitCast(ptr, to: CFDictionary.self)
+            guard let layer = Self.cfInt(info, kCGWindowLayer) else { continue }
+            if layer < dockLevel { break }  // Front-to-back order: no Dock window behind layer 20.
+            guard layer == dockLevel else { continue }
+            if let alpha = Self.cfDouble(info, kCGWindowAlpha), alpha < 0.05 { continue }
+            guard let pidVal = Self.cfInt(info, kCGWindowOwnerPID) else { continue }
+            let pid = pid_t(pidVal)
+            guard pid == cachedDockPID || Self.cfString(info, kCGWindowOwnerName) == "Dock",
+                let bounds = Self.cfBounds(info),
+                bounds.insetBy(dx: -48, dy: -48).contains(cursor)
+            else { continue }
+            dockPID = pid
+            break
+        }
+        guard let dockPID else { return nil }
+
+        let dockApp: AXUIElement
+        if cachedDockPID == dockPID, let cached = cachedDockAXApp {
+            dockApp = cached
+        } else {
+            let created = AXUIElementCreateApplication(dockPID)
+            AXUIElementSetMessagingTimeout(created, 0.08)
+            cachedDockPID = dockPID
+            cachedDockAXApp = created
+            dockApp = created
+        }
+
+        var hit: AXUIElement?
+        guard
+            AXUIElementCopyElementAtPosition(dockApp, Float(cursor.x), Float(cursor.y), &hit) == .success,
+            let rawEl = hit,
+            let dockItem = findApplicationDockItem(from: rawEl)
+        else { return nil }
+
+        // Reject if a context menu, Spotlight, or another app's overlay covers the Dock icon.
+        var sysHit: AXUIElement?
+        if AXUIElementCopyElementAtPosition(systemWide, Float(cursor.x), Float(cursor.y), &sysHit)
+            == .success,
+            let sysEl = sysHit
+        {
+            var sysPID: pid_t = 0
+            if AXUIElementGetPid(sysEl, &sysPID) == .success, sysPID != dockPID {
+                return nil
+            }
+            if isAXMenuElement(sysEl) {
+                return nil
+            }
+        }
+
+        // Only target running applications.
+        var runningObj: AnyObject?
+        guard
+            AXUIElementCopyAttributeValue(
+                dockItem, "AXIsApplicationRunning" as CFString, &runningObj) == .success,
+            (runningObj as? Bool) == true
+        else { return nil }
+
+        var urlObj: AnyObject?
+        let itemURL: URL? =
+            (AXUIElementCopyAttributeValue(dockItem, kAXURLAttribute as CFString, &urlObj) == .success)
+            ? (urlObj as? URL)
+            : nil
+        let itemTitle = AXHelpers.string(dockItem, kAXTitleAttribute as CFString)
+
+        let stdPath = itemURL?.standardizedFileURL.path
+        let itemBundleID = itemURL.flatMap { Bundle(url: $0)?.bundleIdentifier }
+
+        let runningApps = NSWorkspace.shared.runningApplications
+        // Fast pass without expensive per-app symlink resolution on disk.
+        let fastCandidates: [DockAppCandidate] = runningApps.map { app in
+            DockAppCandidate(
+                pid: app.processIdentifier,
+                bundleURLPath: app.bundleURL?.standardizedFileURL.path,
+                resolvedBundleURLPath: nil,
+                bundleIdentifier: app.bundleIdentifier,
+                localizedName: app.localizedName,
+                isRegularApp: app.activationPolicy == .regular
+            )
+        }
+        if let matched = DockAppMatcher.matchPID(
+            itemURLPath: stdPath,
+            resolvedItemURLPath: nil,
+            itemBundleIdentifier: itemBundleID,
+            itemTitle: itemTitle,
+            candidates: fastCandidates
+        ) {
+            return matched
+        }
+
+        // Fallback pass resolving symlinks only if fast pass missed.
+        let resolvedPath = itemURL?.resolvingSymlinksInPath().standardizedFileURL.path
+        let resolvedCandidates: [DockAppCandidate] = runningApps.map { app in
+            DockAppCandidate(
+                pid: app.processIdentifier,
+                bundleURLPath: app.bundleURL?.standardizedFileURL.path,
+                resolvedBundleURLPath: app.bundleURL?.resolvingSymlinksInPath().standardizedFileURL.path,
+                bundleIdentifier: app.bundleIdentifier,
+                localizedName: app.localizedName,
+                isRegularApp: app.activationPolicy == .regular
+            )
+        }
+        return DockAppMatcher.matchPID(
+            itemURLPath: stdPath,
+            resolvedItemURLPath: resolvedPath,
+            itemBundleIdentifier: itemBundleID,
+            itemTitle: itemTitle,
+            candidates: resolvedCandidates
+        )
+    }
+
+    private func findApplicationDockItem(from element: AXUIElement) -> AXUIElement? {
+        var current = element
+        for _ in 0..<4 {
+            if AXHelpers.string(current, kAXRoleAttribute as CFString) == (kAXDockItemRole as String) {
+                if AXHelpers.string(current, kAXSubroleAttribute as CFString) == "AXApplicationDockItem" {
+                    return current
+                }
+                return nil
+            }
+            guard let parent = AXHelpers.element(current, kAXParentAttribute as CFString) else {
+                break
+            }
+            current = parent
+        }
+        return nil
+    }
+
+    private func isAXMenuElement(_ element: AXUIElement) -> Bool {
+        var current = element
+        for _ in 0..<4 {
+            if let role = AXHelpers.string(current, kAXRoleAttribute as CFString) {
+                if role == (kAXMenuRole as String)
+                    || role == (kAXMenuItemRole as String)
+                    || role == (kAXMenuBarRole as String)
+                    || role == (kAXMenuBarItemRole as String)
+                {
+                    return true
+                }
+                if role == (kAXDockItemRole as String) || role == (kAXListRole as String) {
+                    return false
+                }
+            }
+            guard let parent = AXHelpers.element(current, kAXParentAttribute as CFString) else {
+                break
+            }
+            current = parent
+        }
+        return false
+    }
+
+    private func resolveTitlebarWindow(
+        at cursor: CGPoint, windowList cfList: CFArray
+    ) -> ResolvedWindow? {
+        let count = CFArrayGetCount(cfList)
+        for i in 0..<count {
+            guard let ptr = CFArrayGetValueAtIndex(cfList, i) else { continue }
+            let info = unsafeBitCast(ptr, to: CFDictionary.self)
+            guard Self.cfInt(info, kCGWindowLayer) == 0 else { continue }
+            if let alpha = Self.cfDouble(info, kCGWindowAlpha), alpha < 0.05 { continue }
             guard
-                let boundsDict = info[kCGWindowBounds as String] as? [String: Any],
-                let bounds = CGRect(dictionaryRepresentation: boundsDict as CFDictionary),
+                let bounds = Self.cfBounds(info),
                 bounds.width >= 120, bounds.height >= 80,
                 bounds.contains(cursor),
-                let pid = info[kCGWindowOwnerPID as String] as? pid_t
+                let pidVal = Self.cfInt(info, kCGWindowOwnerPID)
             else { continue }
+            let pid = pid_t(pidVal)
 
             let yFromTop = cursor.y - bounds.minY
             guard yFromTop >= -2 && yFromTop <= 58 else { return nil }
 
-            let cgWindowID = (info[kCGWindowNumber as String] as? NSNumber)?.uint32Value ?? 0
+            let cgWindowID = CGWindowID(Self.cfInt(info, kCGWindowNumber) ?? 0)
 
             if pid == selfPID {
                 guard yFromTop <= 42 else { return nil }
+                let winNum = Int(cgWindowID)
+                let resizable: Bool = DispatchQueue.main.sync {
+                    guard let nsWin = NSApp.windows.first(where: {
+                        $0.windowNumber > 0 && $0.windowNumber == winNum
+                    }) else { return false }
+                    return nsWin.styleMask.contains(.resizable) && nsWin.minSize != nsWin.maxSize
+                }
                 return ResolvedWindow(
                     pid: pid, windowID: cgWindowID, axWindow: nil,
-                    currentFrame: bounds, visibleScreenFrame: visibleFrameCG(for: bounds)
+                    currentFrame: bounds, visibleScreenFrame: visibleFrameCG(for: bounds),
+                    isResizable: resizable
                 )
             }
 
@@ -887,12 +1077,22 @@ private final class SwishWorker: @unchecked Sendable {
 
             let axWin = matchAXWindow(pid: pid, windowID: cgWindowID, bounds: bounds)
             let frame = axWin.flatMap(AXHelpers.frame(of:)) ?? bounds
+            var resizable = true
+            if let axWin {
+                var sizeSettable: DarwinBoolean = false
+                if AXUIElementIsAttributeSettable(axWin, kAXSizeAttribute as CFString, &sizeSettable)
+                    == .success
+                {
+                    resizable = sizeSettable.boolValue
+                }
+            }
             return ResolvedWindow(
                 pid: pid,
                 windowID: cgWindowID,
                 axWindow: axWin,
                 currentFrame: frame,
-                visibleScreenFrame: visibleFrameCG(for: frame)
+                visibleScreenFrame: visibleFrameCG(for: frame),
+                isResizable: resizable
             )
         }
         return nil
@@ -948,85 +1148,280 @@ private final class SwishWorker: @unchecked Sendable {
 
     // MARK: - Execution (Instant Double-Tap & Deferred Lifecycle Actions)
 
-    private func executeInstantActionLocked(_ resolved: SwishResolvedAction, on window: ResolvedWindow) {
+    private func executeInstantActionLocked(_ resolved: ResolvedWindowGesture, on target: ResolvedTarget) {
         let action = resolved.action
         let haptics = config.hapticsEnabled
         let showTooltip = config.showTooltips
 
-        if action == .restoreOrCenter {
-            let prevSaved = savedFrames[window.windowID]
-            let restore = SwishRestoreTarget.resolve(
-                savedRecord: prevSaved,
-                currentFrame: window.currentFrame,
-                visibleFrame: window.visibleScreenFrame
-            )
-            if restore.consumedSaved {
-                clearSavedFrame(for: window.windowID)
-            }
-            let displayAction: SwishAction = restore.didRestore ? .restoreOrCenter : .center
-
-            DispatchQueue.main.async {
-                if showTooltip {
-                    SwishTooltip.shared.flash(action: displayAction)
+        if case .window(let window) = target {
+            if action == .restoreOrCenter {
+                let prevSaved = savedFrames[window.windowID]
+                let restore = WindowRestoreTarget.resolve(
+                    savedRecord: prevSaved,
+                    currentFrame: window.currentFrame,
+                    visibleFrame: window.visibleScreenFrame
+                )
+                if restore.consumedSaved {
+                    clearSavedFrame(for: window.windowID)
                 }
-                if haptics {
-                    NSHapticFeedbackManager.defaultPerformer.perform(
-                        .alignment, performanceTime: .now)
-                }
-            }
-            scheduleWindowMove(
-                window: window,
-                from: window.currentFrame,
-                to: restore.target,
-                animate: config.animateResize
-            )
-            return
-        }
+                let displayAction: WindowGestureAction = restore.didRestore ? .restoreOrCenter : .center
 
-        if action.isLiveGeometric {
-            if let target = SwishGeometry.targetFrame(
-                for: action,
-                currentFrame: window.currentFrame,
-                visibleFrame: window.visibleScreenFrame,
-                almostMaxPercent: resolved.almostMaxPercent
-            ) {
-                let endNorm = normalizedRect(target, in: window.visibleScreenFrame)
                 DispatchQueue.main.async {
                     if showTooltip {
-                        SwishTooltip.shared.flash(action: action, normalizedRegion: endNorm)
+                        WindowGestureTooltip.shared.flash(action: displayAction)
                     }
                     if haptics {
                         NSHapticFeedbackManager.defaultPerformer.perform(
                             .alignment, performanceTime: .now)
                     }
                 }
-                if action != .center {
-                    rememberPreSnapFrame(window.currentFrame, snappedTo: target, for: window.windowID)
-                } else {
-                    clearSavedFrame(for: window.windowID)
-                }
                 scheduleWindowMove(
                     window: window,
                     from: window.currentFrame,
-                    to: target,
+                    to: restore.target,
                     animate: config.animateResize
                 )
+                return
             }
-            return
+
+            if action.isLiveGeometric {
+                if let targetFrame = WindowSnapGeometry.targetFrame(
+                    for: action,
+                    currentFrame: window.currentFrame,
+                    visibleFrame: window.visibleScreenFrame,
+                    almostMaxPercent: resolved.almostMaxPercent
+                ) {
+                    let endNorm = normalizedRect(targetFrame, in: window.visibleScreenFrame)
+                    DispatchQueue.main.async {
+                        if showTooltip {
+                            WindowGestureTooltip.shared.flash(action: action, normalizedRegion: endNorm)
+                        }
+                        if haptics {
+                            NSHapticFeedbackManager.defaultPerformer.perform(
+                                .alignment, performanceTime: .now)
+                        }
+                    }
+                    if action != .center {
+                        rememberPreSnapFrame(
+                            window.currentFrame, snappedTo: targetFrame, for: window.windowID)
+                    } else {
+                        clearSavedFrame(for: window.windowID)
+                    }
+                    scheduleWindowMove(
+                        window: window,
+                        from: window.currentFrame,
+                        to: targetFrame,
+                        animate: config.animateResize
+                    )
+                }
+                return
+            }
         }
 
         DispatchQueue.main.async {
             if showTooltip {
-                SwishTooltip.shared.flash(action: action)
+                WindowGestureTooltip.shared.flash(action: action)
             }
             if haptics {
                 NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
             }
         }
-        executeDeferredActionLocked(action, on: window)
+        executeDeferredActionLocked(action, on: target)
     }
 
-    private func executeDeferredActionLocked(_ action: SwishAction, on window: ResolvedWindow) {
+    private func executeDeferredActionLocked(_ action: WindowGestureAction, on target: ResolvedTarget) {
+        switch target {
+        case .dockApp(let pid):
+            executeDockActionLocked(action, pid: pid)
+        case .window(let window):
+            executeWindowDeferredActionLocked(action, on: window)
+        }
+    }
+
+    private func executeDockActionLocked(_ action: WindowGestureAction, pid: pid_t) {
+        if pid == selfPID {
+            DispatchQueue.main.async {
+                switch action {
+                case .closeWindow: NSApp.keyWindow?.close()
+                case .minimize, .restoreOrMinimize:
+                    for w in NSApp.windows where w.isVisible && !w.isMiniaturized {
+                        w.miniaturize(nil)
+                    }
+                case .hideApp, .restoreOrHide: NSApp.hide(nil)
+                case .quitApp: NSApp.terminate(nil)
+                case .toggleFullscreen:
+                    (NSApp.keyWindow ?? NSApp.windows.first(where: { $0.isVisible }))?
+                        .toggleFullScreen(nil)
+                default: break
+                }
+            }
+            return
+        }
+
+        switch action {
+        case .quitApp:
+            DispatchQueue.main.async { NSRunningApplication(processIdentifier: pid)?.terminate() }
+
+        case .hideApp, .restoreOrHide:
+            hideApplication(pid: pid)
+
+        case .minimize, .restoreOrMinimize:
+            let windows = dockCandidateWindows(for: pid)
+            let minimizable = windows.filter { win in
+                !isWindowMinimized(win)
+                    && (AXHelpers.element(win, kAXMinimizeButtonAttribute as CFString) != nil
+                        || AXHelpers.string(win, kAXSubroleAttribute as CFString)
+                            == (kAXStandardWindowSubrole as String))
+            }
+            let targets = minimizable.isEmpty ? windows.filter { !isWindowMinimized($0) } : minimizable
+            for win in targets {
+                AXUIElementSetMessagingTimeout(win, 0.20)
+                if AXUIElementSetAttributeValue(
+                    win, kAXMinimizedAttribute as CFString, kCFBooleanTrue) != .success,
+                    let minBtn = AXHelpers.element(win, kAXMinimizeButtonAttribute as CFString)
+                {
+                    _ = AXUIElementPerformAction(minBtn, kAXPressAction as CFString)
+                }
+            }
+
+        case .closeWindow:
+            let windows = dockCandidateWindows(for: pid)
+            let preferred =
+                windows.first(where: {
+                    !isWindowMinimized($0)
+                        && AXHelpers.element($0, kAXCloseButtonAttribute as CFString) != nil
+                })
+                ?? windows.first(where: {
+                    AXHelpers.element($0, kAXCloseButtonAttribute as CFString) != nil
+                })
+            if let targetWin = preferred,
+                let closeBtn = AXHelpers.element(targetWin, kAXCloseButtonAttribute as CFString)
+            {
+                AXUIElementSetMessagingTimeout(targetWin, 0.20)
+                _ = AXUIElementPerformAction(closeBtn, kAXPressAction as CFString)
+            }
+
+        case .toggleFullscreen:
+            toggleDockFullscreenLocked(pid: pid)
+
+        default:
+            break
+        }
+    }
+
+    private func toggleDockFullscreenLocked(pid: pid_t) {
+        let wasHidden = NSRunningApplication(processIdentifier: pid)?.isHidden == true
+        if wasHidden {
+            DispatchQueue.main.async {
+                guard let app = NSRunningApplication(processIdentifier: pid) else { return }
+                app.unhide()
+                app.activate()
+            }
+            queue.asyncAfter(deadline: .now() + .milliseconds(100)) { [weak self] in
+                guard let self, let win = self.pickDockFullscreenWindow(for: pid) else { return }
+                self.performToggleFullscreen(on: win, pid: pid, unminimizeFirst: true)
+            }
+            return
+        }
+
+        guard let win = pickDockFullscreenWindow(for: pid) else { return }
+        performToggleFullscreen(on: win, pid: pid, unminimizeFirst: true)
+    }
+
+    private func pickDockFullscreenWindow(for pid: pid_t) -> AXUIElement? {
+        let windows = dockCandidateWindows(for: pid)
+        return windows.first(where: { !isWindowMinimized($0) && supportsFullscreen($0) })
+            ?? windows.first(where: { supportsFullscreen($0) })
+            ?? windows.first(where: { !isWindowMinimized($0) })
+            ?? windows.first
+    }
+
+    private func supportsFullscreen(_ win: AXUIElement) -> Bool {
+        var val: AnyObject?
+        if AXUIElementCopyAttributeValue(win, "AXFullScreen" as CFString, &val) == .success,
+            val is Bool
+        {
+            return true
+        }
+        return AXHelpers.element(win, kAXFullScreenButtonAttribute as CFString) != nil
+    }
+
+    private func performToggleFullscreen(
+        on win: AXUIElement, pid: pid_t, unminimizeFirst: Bool
+    ) {
+        AXUIElementSetMessagingTimeout(win, 0.20)
+        if unminimizeFirst && isWindowMinimized(win) {
+            _ = AXUIElementSetAttributeValue(
+                win, kAXMinimizedAttribute as CFString, kCFBooleanFalse)
+            DispatchQueue.main.async { NSRunningApplication(processIdentifier: pid)?.activate() }
+            queue.asyncAfter(deadline: .now() + .milliseconds(150)) { [weak self] in
+                self?.performToggleFullscreen(on: win, pid: pid, unminimizeFirst: false)
+            }
+            return
+        }
+
+        var val: AnyObject?
+        if AXUIElementCopyAttributeValue(win, "AXFullScreen" as CFString, &val) == .success,
+            let isFS = val as? Bool
+        {
+            let targetFS = !isFS
+            if targetFS {
+                _ = AXUIElementPerformAction(win, kAXRaiseAction as CFString)
+                DispatchQueue.main.async { NSRunningApplication(processIdentifier: pid)?.activate() }
+            }
+            if AXUIElementSetAttributeValue(
+                win, "AXFullScreen" as CFString, targetFS as CFBoolean) != .success,
+                let fsBtn = AXHelpers.element(win, kAXFullScreenButtonAttribute as CFString)
+            {
+                _ = AXUIElementPerformAction(fsBtn, kAXPressAction as CFString)
+            }
+        } else if let fsBtn = AXHelpers.element(win, kAXFullScreenButtonAttribute as CFString) {
+            _ = AXUIElementPerformAction(win, kAXRaiseAction as CFString)
+            DispatchQueue.main.async { NSRunningApplication(processIdentifier: pid)?.activate() }
+            _ = AXUIElementPerformAction(fsBtn, kAXPressAction as CFString)
+        }
+    }
+
+    /// Collects an app's candidate windows in priority order (focused → main → AXWindows list).
+    /// Including `kAXFocusedWindowAttribute` and `kAXMainWindowAttribute` ensures Dock gestures work
+    /// even when the app's windows live on another Space where `kAXWindowsAttribute` returns empty.
+    private func dockCandidateWindows(for pid: pid_t) -> [AXUIElement] {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.15)
+        var ordered: [AXUIElement] = []
+
+        func appendUnique(_ win: AXUIElement) {
+            let wid = AXHelpers.windowID(of: win)
+            let exists = ordered.contains { existing in
+                if wid != 0 && AXHelpers.windowID(of: existing) == wid { return true }
+                return CFEqual(existing, win)
+            }
+            if !exists { ordered.append(win) }
+        }
+
+        if let focused = AXHelpers.element(app, kAXFocusedWindowAttribute as CFString) {
+            appendUnique(focused)
+        }
+        if let main = AXHelpers.element(app, kAXMainWindowAttribute as CFString) {
+            appendUnique(main)
+        }
+        var winsObj: AnyObject?
+        if AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &winsObj) == .success,
+            let wins = winsObj as? [AXUIElement]
+        {
+            for w in wins { appendUnique(w) }
+        }
+        return ordered
+    }
+
+    private func isWindowMinimized(_ win: AXUIElement) -> Bool {
+        var val: AnyObject?
+        guard AXUIElementCopyAttributeValue(win, kAXMinimizedAttribute as CFString, &val) == .success
+        else { return false }
+        return (val as? Bool) == true
+    }
+
+    private func executeWindowDeferredActionLocked(_ action: WindowGestureAction, on window: ResolvedWindow) {
         if action.isSpaceMove {
             let movingRight = (action == .moveSpaceRight)
             spaceMoveQueue.async { [self] in
@@ -1038,7 +1433,7 @@ private final class SwishWorker: @unchecked Sendable {
         if window.pid == selfPID {
             if action == .restoreOrHide {
                 let prevSaved = savedFrames[window.windowID]
-                let restore = SwishRestoreTarget.resolve(
+                let restore = WindowRestoreTarget.resolve(
                     savedRecord: prevSaved,
                     currentFrame: window.currentFrame,
                     visibleFrame: window.visibleScreenFrame
@@ -1078,7 +1473,7 @@ private final class SwishWorker: @unchecked Sendable {
 
         case .restoreOrMinimize:
             let prevSaved = savedFrames[window.windowID]
-            let restore = SwishRestoreTarget.resolve(
+            let restore = WindowRestoreTarget.resolve(
                 savedRecord: prevSaved,
                 currentFrame: window.currentFrame,
                 visibleFrame: window.visibleScreenFrame
@@ -1096,7 +1491,7 @@ private final class SwishWorker: @unchecked Sendable {
 
         case .restoreOrHide:
             let prevSaved = savedFrames[window.windowID]
-            let restore = SwishRestoreTarget.resolve(
+            let restore = WindowRestoreTarget.resolve(
                 savedRecord: prevSaved,
                 currentFrame: window.currentFrame,
                 visibleFrame: window.visibleScreenFrame
@@ -1158,7 +1553,7 @@ private final class SwishWorker: @unchecked Sendable {
             return
         }
 
-        // Let SwishTooltip finish ordering out & restoring cursor on the main thread first.
+        // Let WindowGestureTooltip finish ordering out & restoring cursor on the main thread first.
         usleep(28_000)
 
         let initialSpaceID = currentSpaceID(for: window.currentFrame)
@@ -1200,7 +1595,7 @@ private final class SwishWorker: @unchecked Sendable {
 
         let origCursor = CGEvent(source: nil)?.location
             ?? CGPoint(x: window.currentFrame.midX, y: window.currentFrame.minY + 13)
-        let grabPoint = SwishSpaceHelper.titlebarGrabPoint(
+        let grabPoint = WindowSpaceHelper.titlebarGrabPoint(
             windowFrame: window.currentFrame, cursor: origCursor)
 
         // Ensure the target window is raised and frontmost so the titlebar grab lands cleanly.
@@ -1316,8 +1711,8 @@ private final class SwishWorker: @unchecked Sendable {
     }
 
     private func currentSpaceID(for windowFrame: CGRect) -> Int? {
-        let cid = swishSpaceMainConnectionID()
-        guard let rawDisplays = swishCopyManagedDisplaySpaces(cid)?.takeRetainedValue() as? [[String: Any]],
+        let cid = windowSpaceMainConnectionID()
+        guard let rawDisplays = windowCopyManagedDisplaySpaces(cid)?.takeRetainedValue() as? [[String: Any]],
             !rawDisplays.isEmpty
         else { return nil }
 
@@ -1344,8 +1739,8 @@ private final class SwishWorker: @unchecked Sendable {
     }
 
     private func hasAdjacentDesktopSpace(for windowFrame: CGRect, movingRight: Bool) -> Bool {
-        let cid = swishSpaceMainConnectionID()
-        guard let rawDisplays = swishCopyManagedDisplaySpaces(cid)?.takeRetainedValue() as? [[String: Any]],
+        let cid = windowSpaceMainConnectionID()
+        guard let rawDisplays = windowCopyManagedDisplaySpaces(cid)?.takeRetainedValue() as? [[String: Any]],
             !rawDisplays.isEmpty
         else {
             return true
@@ -1378,15 +1773,15 @@ private final class SwishWorker: @unchecked Sendable {
             return true
         }
 
-        let entries: [SwishSpaceHelper.ManagedSpaceEntry] = spacesArr.compactMap { s in
+        let entries: [WindowSpaceHelper.ManagedSpaceEntry] = spacesArr.compactMap { s in
             guard
                 let id = (s["ManagedSpaceID"] as? NSNumber)?.intValue,
                 let type = (s["type"] as? NSNumber)?.intValue
             else { return nil }
-            return SwishSpaceHelper.ManagedSpaceEntry(id: id, type: type)
+            return WindowSpaceHelper.ManagedSpaceEntry(id: id, type: type)
         }
         guard !entries.isEmpty else { return true }
-        return SwishSpaceHelper.hasAdjacentDesktopSpace(
+        return WindowSpaceHelper.hasAdjacentDesktopSpace(
             spaces: entries, currentID: currentID, movingRight: movingRight)
     }
 
@@ -1436,11 +1831,15 @@ private final class SwishWorker: @unchecked Sendable {
             let winID = Int(req.window.windowID)
             let endCG = req.end
             let animate = req.animate
+            let resizable = req.window.isResizable
             DispatchQueue.main.async {
                 guard let nsWin = NSApp.windows.first(where: {
                     $0.windowNumber > 0 && $0.windowNumber == winID
                 }) else { return }
-                let target = DisplayHelpers.cgToAppKitRect(endCG)
+                var target = DisplayHelpers.cgToAppKitRect(endCG)
+                if !resizable {
+                    target.size = nsWin.frame.size
+                }
                 if animate {
                     NSAnimationContext.runAnimationGroup { ctx in
                         ctx.duration = 0.065
@@ -1460,6 +1859,7 @@ private final class SwishWorker: @unchecked Sendable {
         let gen = req.generation
         let start = req.start
         let end = req.end
+        let resizable = req.window.isResizable
 
         if req.animate {
             let totalDuration: CFAbsoluteTime = 0.060
@@ -1482,7 +1882,11 @@ private final class SwishWorker: @unchecked Sendable {
                     height: (start.height + (end.height - start.height) * eased).rounded()
                 )
                 let callStart = CFAbsoluteTimeGetCurrent()
-                AXHelpers.setFrame(axWin, rect)
+                if resizable {
+                    AXHelpers.setFrame(axWin, rect)
+                } else {
+                    AXHelpers.setPosition(axWin, rect.origin)
+                }
                 let callDur = CFAbsoluteTimeGetCurrent() - callStart
                 if callDur > 0.018 { break }
                 if moveLock.withLock({ _moveGeneration }) != gen { return }
@@ -1494,8 +1898,10 @@ private final class SwishWorker: @unchecked Sendable {
 
         if moveLock.withLock({ _moveGeneration }) != gen { return }
         AXHelpers.setPosition(axWin, end.origin)
-        AXHelpers.setSize(axWin, end.size)
-        AXHelpers.setPosition(axWin, end.origin)
+        if resizable {
+            AXHelpers.setSize(axWin, end.size)
+            AXHelpers.setPosition(axWin, end.origin)
+        }
     }
 
     private func rememberPreSnapFrame(
@@ -1509,7 +1915,7 @@ private final class SwishWorker: @unchecked Sendable {
             savedFrames[windowID] = existing
             return
         }
-        savedFrames[windowID] = SwishSavedFrameRecord(preSnapFrame: preSnap, snappedFrame: snapped)
+        savedFrames[windowID] = SavedWindowFrameRecord(preSnapFrame: preSnap, snappedFrame: snapped)
         savedOrder.append(windowID)
         if savedOrder.count > 64 {
             let oldest = savedOrder.removeFirst()

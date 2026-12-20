@@ -4,8 +4,8 @@ import CoreGraphics
 private let nxSystemDefined = CGEventType(
     rawValue: UInt32(NSEvent.EventType.systemDefined.rawValue))!
 /// Subscribe to BOTH `NX_SYSDEFINED` (native MacBook brightness media keys) AND `keyDown`/`keyUp`
-/// (`kVK_F14`/`kVK_F15` + legacy `145`/`144`, emitted by external keyboards and by HUD apps like
-/// Alcove that remap consumer brightness usages to F14/F15 via `hidutil`).
+/// (`kVK_F14`/`kVK_F15` + legacy `145`/`144`, emitted by external keyboards and HUD utilities
+/// that remap consumer brightness usages to F14/F15 via `hidutil`).
 private let brightnessEventMask: CGEventMask =
     (1 << UInt64(nxSystemDefined.rawValue))
     | (1 << CGEventType.keyDown.rawValue)
@@ -193,7 +193,7 @@ enum BrightnessController {
 
     /// Programmatic brightness step (used by Trackpad Edge Sliders): routes to DDC
     /// when the cursor is on a DDC-capable external monitor (returning `true`), else posts
-    /// the native macOS media key so macOS and Alcove handle the HUD natively (returning `false`).
+    /// the native macOS media key so macOS handles the HUD natively (returning `false`).
     @discardableResult
     nonisolated static func stepCursorDisplay(
         isUp: Bool, fine: Bool = false, performHaptics: Bool = true

@@ -20,7 +20,7 @@ enum BrightnessKey {
 
     /// macOS standard keyboard brightness virtual keyCodes:
     /// - `107` (`kVK_F14`) / `113` (`kVK_F15`): emitted by external keyboards AND by notch/HUD tools
-    ///   (e.g. Alcove) that remap MacBook brightness usages (`0xC00000070`/`0xC0000006F`) to F14/F15.
+    ///   (external keyboards and HUD tools) that remap MacBook brightness usages (`0xC00000070`/`0xC0000006F`) to F14/F15.
     /// - `145` / `144`: Apple legacy brightness down / up keyCodes on certain HID keyboards.
     static let f14KeyCode: Int64 = 107
     static let f15KeyCode: Int64 = 113

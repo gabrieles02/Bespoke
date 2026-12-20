@@ -9,9 +9,13 @@ private let remapEventMask: CGEventMask =
 private final class RemapTapState: @unchecked Sendable {
     private let lock = UnfairLock()
     private var byAliasKeyCode: [Int: FunctionRowAssignment] = [:]
+    private var swallowedKeyCodes: Set<Int> = []
 
     func set(assignments: [Int: FunctionRowAssignment]) {
-        lock.withLock { byAliasKeyCode = assignments }
+        lock.withLock {
+            byAliasKeyCode = assignments
+            swallowedKeyCodes.removeAll()
+        }
     }
 
     func handle(type: CGEventType, event: CGEvent) -> EventTapAction {
@@ -22,10 +26,28 @@ private final class RemapTapState: @unchecked Sendable {
             return .pass
         }
         let keyCode = Int(event.getIntegerValueField(.keyboardEventKeycode))
-        let assignment = lock.withLock { byAliasKeyCode[keyCode] }
+
+        if type == .keyUp {
+            let wasSwallowed = lock.withLock { swallowedKeyCodes.remove(keyCode) != nil }
+            return wasSwallowed ? .swallow : .pass
+        }
+
+        guard type == .keyDown else { return .pass }
+
+        // Only fire the Function Row remap when pressed unmodified so modifier + F4/F5/F6
+        // chords (such as `⌥F5` to toggle Mute Microphone) pass cleanly through to Tools shortcuts.
+        guard ToolsKeyMatcher.shouldTriggerPlainFunctionRowRemap(flags: event.flags) else {
+            return .pass
+        }
+
+        let assignment: FunctionRowAssignment? = lock.withLock {
+            guard let match = byAliasKeyCode[keyCode] else { return nil }
+            swallowedKeyCodes.insert(keyCode)
+            return match
+        }
         guard let assignment else { return .pass }
 
-        if type == .keyDown, event.getIntegerValueField(.keyboardEventAutorepeat) == 0 {
+        if event.getIntegerValueField(.keyboardEventAutorepeat) == 0 {
             switch assignment {
             case .none:
                 break

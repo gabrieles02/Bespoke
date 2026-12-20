@@ -79,7 +79,7 @@ final class UpdateService {
     private var observers: [UUID: () -> Void] = [:]
 
     var currentVersion: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.3"
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.4"
     }
 
     var feedbackURL: URL {
@@ -379,6 +379,33 @@ final class UpdateService {
 
     /// Bundled release notes shown immediately offline or before the first GitHub fetch completes.
     static let bundledFallbackReleases: [ReleaseNote] = [
+        ReleaseNote(
+            tagName: "v1.4",
+            version: "1.4",
+            title: "Bespoke 1.4",
+            publishedDate: nil,
+            body: """
+            ## New
+            - **Tools section & Menu Bar popover quick toggles**:
+              - **Keep Awake**: native IOKit power assertions (`Keep Display Awake` by default, or `Allow Display to Sleep`) with a custom display + coffee mug menu bar icon while active, global shortcut, and a split quick-toggle pill in the menu bar popover
+              - **Cleaning Mode**: covers all displays in pure black to highlight dust and smudges while locking keyboard, media keys, and trackpad input; unlock only with 5 consecutive `Esc` presses (cloth-safe, ignoring key repeat)
+              - **Mute Microphone**: system-wide CoreAudio input mute with optional menu bar icon while muted, global shortcut (supports modified function keys like `⌥F5`), zero Microphone permission, and never lights macOS's orange mic indicator
+              - **Finder Cut & Paste (`⌘X` / `⌘V`)**: move files in Finder with a subtle toast while leaving text editing and file renaming untouched
+              - **One-Click DMG App Installer**: compact translucent popup when a `.dmg` containing an app mounts, installing to `/Applications`, ejecting the volume, and optionally moving the `.dmg` to Trash
+              - **Dock Spacers**: one-click regular and small Dock spacer tiles
+            - **Dock icon gestures**: hover over any running app icon in the Dock to trigger Quit, Hide, Minimize, Close, and Full Screen gestures with tooltips, haptics, and cancel timeout
+            - **Protection Override indicator hiding** (macOS 27.3+): hide the System & App Protection Override Live Activity (All Apps or Per App) and its fallback menu bar icon without Full Disk Access or SIP changes
+            - **Keyboard, Windows & Menu Bar tweaks**: remove Caps Lock activation delay via IOKit HID, prevent accidental quits (`⌘Q` replaced with a customizable shortcut, `⇧⌘Q` by default), unminimize windows automatically on app switch, and show input devices on plain click of the Sound menu bar item
+
+            ## Improvements
+            - **Smoother window gesture steering**: widened diagonal corner cones (55°), added cardinal-to-corner glide, and removed corner lock-in so transitioning between corners, halves, maximize, and hide feels natural in a single swipe
+            - **Non-resizable window protection**: ignores size-changing snaps on fixed-size windows while keeping Center, Move Display/Space, Minimize, Hide, Close, and Quit working
+            - **Function Row modifier chords**: modified presses (such as `⌥F5`) pass through to Tools shortcuts without interfering with unmodified F4/F5/F6 remaps
+            - **Zero extra overhead**: all new features share Bespoke's single unified event tap with zero extra background processes, zero repeating timers, and zero idle CPU draw
+            """,
+            htmlURL: "https://github.com/\(repoOwner)/\(repoName)/releases/tag/v1.4",
+            downloadURL: nil
+        ),
         ReleaseNote(
             tagName: "v1.3",
             version: "1.3",

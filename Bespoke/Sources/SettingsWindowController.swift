@@ -1,6 +1,7 @@
 import AppKit
+import UniformTypeIdentifiers
 
-/// Alcove-inspired translucent pure-AppKit Settings window.
+/// Translucent pure-AppKit Settings window.
 @MainActor
 final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     private let store: SettingsStore
@@ -19,12 +20,30 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     private var accessImage: NSImageView?
     private var accessText: NSTextField?
     private var accessButton: SubtlePillButton?
-    private var swishResetButton: SubtlePillButton?
+    private var windowGestureResetButton: SubtlePillButton?
     private var activeGuideSheet: FeatureGuideSheetController?
     private var activeConfirmSheet: ConfirmationSheetController?
     private var activeChangelogSheet: ChangelogSheetController?
     private var updateObserverID: UUID?
     private var accessObserverID: UUID?
+    private var protectionObserverID: UUID?
+    private var keepAwakeObserverID: UUID?
+    private var micMuteObserverID: UUID?
+    private weak var keepAwakeToggleRow: SettingsToggleRow?
+    private weak var keepAwakeSleepToggleRow: SettingsToggleRow?
+    private weak var micMuteToggleRow: SettingsToggleRow?
+    private var toolsShortcutFields: [ShortcutRecorderField] = []
+    private weak var protectionCard: SettingsCard?
+    private weak var protectionLiveActivityRow: SettingsPopupRow?
+    private weak var protectionMenuBarToggle: SettingsToggleRow?
+    private weak var protectionUAAccessRow: NSView?
+    private weak var protectionCCAccessRow: NSView?
+    private weak var protectionStatusRow: NSView?
+    private weak var protectionStatusDot: NSView?
+    private weak var protectionStatusLabel: NSTextField?
+    private weak var protectionReapplyButton: SubtlePillButton?
+    private weak var protectionSelectedContainer: NSView?
+    private weak var protectionClientsListView: ProtectionClientsListView?
     private var hasBuiltInitialPane = false
     private var lastToastState: UpdateCheckState = .idle
 
@@ -80,8 +99,27 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
                 self?.refreshUpdateControls(allowTransientToast: true)
             }
         }
+        if protectionObserverID == nil, ProtectionIndicatorController.isFeatureSupported {
+            protectionObserverID = ProtectionIndicatorController.shared.addObserver { [weak self] in
+                self?.refreshProtectionControls()
+            }
+        }
+        if keepAwakeObserverID == nil {
+            keepAwakeObserverID = KeepAwakeController.shared.addObserver { [weak self] in
+                self?.refreshToolsControls()
+            }
+        }
+        if micMuteObserverID == nil {
+            micMuteObserverID = MicrophoneMuteController.shared.addObserver { [weak self] in
+                self?.refreshToolsControls()
+            }
+        }
+        refreshToolsControls()
         refreshAccessControls()
         refreshUpdateControls(allowTransientToast: false)
+        if activeSection == .menuBar, ProtectionIndicatorController.isFeatureSupported {
+            ProtectionIndicatorController.shared.refreshStatusForUI()
+        }
         refreshSidebarBadges()
 
         if store.handleAppVersionTransition(currentVersion: UpdateService.shared.currentVersion) {
@@ -95,6 +133,9 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
 
     func windowDidBecomeKey(_ notification: Notification) {
         refreshAccessControls()
+        if activeSection == .menuBar, ProtectionIndicatorController.isFeatureSupported {
+            ProtectionIndicatorController.shared.refreshStatusForUI()
+        }
     }
 
     func windowDidResignKey(_ notification: Notification) {
@@ -118,9 +159,23 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             UpdateService.shared.removeObserver(id)
             updateObserverID = nil
         }
+        if let id = protectionObserverID {
+            ProtectionIndicatorController.shared.removeObserver(id)
+            protectionObserverID = nil
+        }
+        if let id = keepAwakeObserverID {
+            KeepAwakeController.shared.removeObserver(id)
+            keepAwakeObserverID = nil
+        }
+        if let id = micMuteObserverID {
+            MicrophoneMuteController.shared.removeObserver(id)
+            micMuteObserverID = nil
+        }
         ModifierKeyPill.cancelActiveRecording()
         for pair in pairs.values { pair.stopSilently() }
         pairs.removeAll()
+        for field in toolsShortcutFields { field.stopSilently() }
+        toolsShortcutFields.removeAll()
         window?.delegate = nil
         let section = activeSection
         let cb = onWindowClosed
@@ -223,6 +278,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         addGroupTitle("System")
         addItem(.menuBar)
         addItem(.stats)
+        addItem(.tools)
     }
 
     private func buildDetailHost(in host: NSView) {
@@ -295,7 +351,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             headerRow.centerYAnchor.constraint(equalTo: detailHeaderContainer.centerYAnchor, constant: 4),
         ])
 
-        swishResetButton = nil
+        windowGestureResetButton = nil
         let rightActions = NSStackView()
         rightActions.orientation = .horizontal
         rightActions.alignment = .centerY
@@ -306,10 +362,10 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             let resetPill = SubtlePillButton(
                 title: "Reset", symbolName: "arrow.counterclockwise", role: .neutral)
             resetPill.toolTip = "Reset all Windows gestures to defaults"
-            resetPill.isHidden = !store.swishConfig.enabled
-            resetPill.onClick = { [weak self] in self?.resetSwishConfig() }
+            resetPill.isHidden = !store.windowGestureConfig.enabled
+            resetPill.onClick = { [weak self] in self?.resetWindowGestureConfig() }
             rightActions.addArrangedSubview(resetPill)
-            swishResetButton = resetPill
+            windowGestureResetButton = resetPill
         }
 
         let guideTitle = activeSection == .general ? "Tour" : "Guide"
@@ -328,9 +384,25 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         ])
 
         pairs.removeAll()
+        for field in toolsShortcutFields { field.stopSilently() }
+        toolsShortcutFields.removeAll()
+        keepAwakeToggleRow = nil
+        keepAwakeSleepToggleRow = nil
+        micMuteToggleRow = nil
         accessImage = nil
         accessText = nil
         accessButton = nil
+        protectionCard = nil
+        protectionLiveActivityRow = nil
+        protectionMenuBarToggle = nil
+        protectionUAAccessRow = nil
+        protectionCCAccessRow = nil
+        protectionStatusRow = nil
+        protectionStatusDot = nil
+        protectionStatusLabel = nil
+        protectionReapplyButton = nil
+        protectionSelectedContainer = nil
+        protectionClientsListView = nil
         for sub in detailDocument.subviews { sub.removeFromSuperview() }
 
         let page = NSStackView()
@@ -355,6 +427,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         case .display: buildDisplayPane(in: page)
         case .menuBar: buildMenuBarPane(in: page)
         case .stats: buildStatsPane(in: page)
+        case .tools: buildToolsPane(in: page)
         }
 
         if preserveScroll {
@@ -464,7 +537,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         glyph.imageScaling = .scaleProportionallyDown
         glyph.translatesAutoresizingMaskIntoConstraints = false
 
-        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.3"
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.4"
         let nameLbl = NSTextField(labelWithString: "Bespoke")
         nameLbl.font = .systemFont(ofSize: 13, weight: .medium)
         nameLbl.textColor = .labelColor
@@ -518,6 +591,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         title: String,
         buttonTitle: String,
         symbolName: String?,
+        infoPopoverText: String? = nil,
         onClick: @escaping () -> Void
     ) -> NSView {
         let container = NSView()
@@ -536,6 +610,11 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         let spacer = NSView()
         spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
         row.addArrangedSubview(spacer)
+
+        if let infoPopoverText {
+            let infoBtn = InfoHoverPopoverButton(infoText: infoPopoverText)
+            row.addArrangedSubview(infoBtn)
+        }
 
         let btn = SubtlePillButton(title: buttonTitle, symbolName: symbolName, role: .neutral)
         btn.onClick = onClick
@@ -610,6 +689,72 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             fnCard.addRow(makeFunctionKeyRow(for: key))
         }
         addCard(fnCard, to: page)
+
+        let tools = store.toolsConfig
+        addSectionHeader("Typing & shortcuts", to: page)
+        let typingCard = SettingsCard()
+
+        let capsRow = SettingsToggleRow(
+            title: "Remove Caps Lock delay",
+            infoPopoverText: "Activates Caps Lock immediately on press instead of requiring a brief hold."
+        )
+        capsRow.isOn = tools.removeCapsLockDelay
+        capsRow.onToggle = { [weak self] on in
+            guard let self else { return }
+            var next = self.store.toolsConfig
+            next.removeCapsLockDelay = on
+            self.store.setToolsConfig(next)
+        }
+        typingCard.addRow(
+            capsRow,
+            isNewFeature: store.isFeatureRowNew(
+                "keyboard.capsLockDelay", inSectionRawValue: SettingsSection.keyboard.rawValue)
+        )
+
+        let quitRow = SettingsToggleRow(
+            title: "Prevent accidental quits (⌘Q)",
+            infoPopoverText: "Blocks plain ⌘Q and uses your custom shortcut below to quit the frontmost app instead."
+        )
+        quitRow.isOn = tools.preventAccidentalQuit
+
+        let quitShortcutRow = makeShortcutRow(
+            title: "Quit shortcut",
+            symbolName: "arrow.turn.down.right",
+            leadingIndent: 16,
+            shortcut: tools.quitShortcut
+        ) { [weak self] recorded in
+            guard let self else { return recorded }
+            let resolved = recorded ?? ToolsConfig.defaultQuitShortcut
+            var next = self.store.toolsConfig
+            next.quitShortcut = resolved
+            self.store.setToolsConfig(next)
+            return resolved
+        }
+
+        quitRow.onToggle = { [weak self, weak typingCard, weak quitShortcutRow, weak page] on in
+            guard let self else { return }
+            var next = self.store.toolsConfig
+            next.preventAccidentalQuit = on
+            self.store.setToolsConfig(next)
+            if on && !AccessibilityMonitor.shared.isTrusted { Permissions.ensureAccessibility() }
+            guard let typingCard, let quitShortcutRow else { return }
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.16
+                ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                ctx.allowsImplicitAnimation = true
+                typingCard.setRow(quitShortcutRow, hidden: !on)
+                page?.layoutSubtreeIfNeeded()
+            }
+        }
+
+        typingCard.addRow(
+            quitRow,
+            isNewFeature: store.isFeatureRowNew(
+                "keyboard.preventAccidentalQuit", inSectionRawValue: SettingsSection.keyboard.rawValue)
+        )
+        typingCard.addRow(quitShortcutRow)
+        typingCard.setRow(quitShortcutRow, hidden: !tools.preventAccidentalQuit)
+        addCard(typingCard, to: page)
     }
 
     private func makeFunctionKeyRow(for key: FunctionRowKey) -> NSView {
@@ -754,7 +899,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         addCard(edgeCard, to: page)
     }
 
-    // MARK: - Pane: Windows (Reworked Alcove + Swish Visual Design)
+    // MARK: - Pane: Windows
 
     private final class WeakViewBox {
         weak var view: NSView?
@@ -762,43 +907,59 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     }
 
     private func buildWindowsPane(in page: NSStackView) {
-        let swish = store.swishConfig
+        let gestures = store.windowGestureConfig
 
         // 1. Core Gesture Behavior
         let behaviorCard = SettingsCard()
-        var swishCollapsibleViews: [WeakViewBox] = []
+        var windowGestureCollapsibleViews: [WeakViewBox] = []
 
-        let swishToggle = SettingsToggleRow(title: "Titlebar gestures")
-        swishToggle.isOn = swish.enabled
-        swishToggle.onToggle = { [weak self, weak behaviorCard, weak page] on in
+        let windowGestureToggle = SettingsToggleRow(title: "Titlebar gestures")
+        windowGestureToggle.isOn = gestures.enabled
+        windowGestureToggle.onToggle = { [weak self, weak behaviorCard, weak page] on in
             guard let self else { return }
-            var next = self.store.swishConfig
+            var next = self.store.windowGestureConfig
             next.enabled = on
-            self.store.setSwishConfig(next)
+            self.store.setWindowGestureConfig(next)
             if on && !AccessibilityMonitor.shared.isTrusted { Permissions.ensureAccessibility() }
             NSAnimationContext.runAnimationGroup { ctx in
                 ctx.duration = 0.18
                 ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
                 ctx.allowsImplicitAnimation = true
                 behaviorCard?.setSubrowsCollapsed(!on)
-                for box in swishCollapsibleViews {
+                for box in windowGestureCollapsibleViews {
                     box.view?.isHidden = !on
                 }
-                self.swishResetButton?.isHidden = !on
+                self.windowGestureResetButton?.isHidden = !on
                 page?.layoutSubtreeIfNeeded()
             }
         }
-        behaviorCard.addRow(swishToggle)
+        behaviorCard.addRow(windowGestureToggle)
+
+        let dockGesturesToggle = SettingsToggleRow(title: "Dock icon gestures")
+        dockGesturesToggle.isOn = gestures.dockGesturesEnabled
+        dockGesturesToggle.toolTip =
+            "Use your Quit, Hide, Minimize, Close, and Full Screen gestures directly over running app icons in the Dock."
+        dockGesturesToggle.onToggle = { [weak self] on in
+            guard let self else { return }
+            var next = self.store.windowGestureConfig
+            next.dockGesturesEnabled = on
+            self.store.setWindowGestureConfig(next)
+        }
+        behaviorCard.addRow(
+            dockGesturesToggle,
+            isNewFeature: store.isFeatureRowNew(
+                "windows.dockGestures", inSectionRawValue: SettingsSection.windows.rawValue)
+        )
 
         let sensRow = SettingsSliderRow(
-            title: "Sensitivity", min: 0, max: Double(SwishSensitivity.allCases.count - 1),
-            ticks: SwishSensitivity.allCases.count)
-        sensRow.setValue(swish.sensitivity.rawValue, badgeText: swish.sensitivity.title)
+            title: "Sensitivity", min: 0, max: Double(GestureSensitivity.allCases.count - 1),
+            ticks: GestureSensitivity.allCases.count)
+        sensRow.setValue(gestures.sensitivity.rawValue, badgeText: gestures.sensitivity.title)
         sensRow.onChange = { [weak self, weak sensRow] idx in
-            guard let self, let level = SwishSensitivity(rawValue: idx) else { return }
-            var next = self.store.swishConfig
+            guard let self, let level = GestureSensitivity(rawValue: idx) else { return }
+            var next = self.store.windowGestureConfig
             next.sensitivity = level
-            self.store.setSwishConfig(next)
+            self.store.setWindowGestureConfig(next)
             sensRow?.setValue(level.rawValue, badgeText: level.title)
         }
         behaviorCard.addRow(sensRow)
@@ -818,145 +979,145 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
                 zeroText: "Off"
             )
         )
-        cancelRow.setValue(swish.cancelTimeoutSeconds)
+        cancelRow.setValue(gestures.cancelTimeoutSeconds)
         cancelRow.onValueChange = { [weak self] seconds in
             guard let self else { return }
-            var next = self.store.swishConfig
+            var next = self.store.windowGestureConfig
             next.cancelTimeoutSeconds = seconds
-            self.store.setSwishConfig(next)
+            self.store.setWindowGestureConfig(next)
         }
         behaviorCard.addRow(cancelRow)
 
         let tooltipToggle = SettingsToggleRow(title: "Show tooltips")
-        tooltipToggle.isOn = swish.showTooltips
+        tooltipToggle.isOn = gestures.showTooltips
         tooltipToggle.onToggle = { [weak self] on in
             guard let self else { return }
-            var next = self.store.swishConfig
+            var next = self.store.windowGestureConfig
             next.showTooltips = on
-            self.store.setSwishConfig(next)
+            self.store.setWindowGestureConfig(next)
         }
         behaviorCard.addRow(tooltipToggle)
 
         let hideCursorToggle = SettingsToggleRow(title: "Hide cursor while gesturing")
-        hideCursorToggle.isOn = swish.hideCursor
+        hideCursorToggle.isOn = gestures.hideCursor
         hideCursorToggle.onToggle = { [weak self] on in
             guard let self else { return }
-            var next = self.store.swishConfig
+            var next = self.store.windowGestureConfig
             next.hideCursor = on
-            self.store.setSwishConfig(next)
+            self.store.setWindowGestureConfig(next)
         }
         behaviorCard.addRow(hideCursorToggle)
 
         let animToggle = SettingsToggleRow(title: "Animate window move")
-        animToggle.isOn = swish.animateResize
+        animToggle.isOn = gestures.animateResize
         animToggle.onToggle = { [weak self] on in
             guard let self else { return }
-            var next = self.store.swishConfig
+            var next = self.store.windowGestureConfig
             next.animateResize = on
-            self.store.setSwishConfig(next)
+            self.store.setWindowGestureConfig(next)
         }
         behaviorCard.addRow(animToggle)
 
         let hapticToggle = SettingsToggleRow(title: "Haptic feedback")
-        hapticToggle.isOn = swish.hapticsEnabled
+        hapticToggle.isOn = gestures.hapticsEnabled
         hapticToggle.onToggle = { [weak self] on in
             guard let self else { return }
-            var next = self.store.swishConfig
+            var next = self.store.windowGestureConfig
             next.hapticsEnabled = on
-            self.store.setSwishConfig(next)
+            self.store.setWindowGestureConfig(next)
         }
         behaviorCard.addRow(hapticToggle)
-        behaviorCard.setSubrowsCollapsed(!swish.enabled)
+        behaviorCard.setSubrowsCollapsed(!gestures.enabled)
         addCard(behaviorCard, to: page)
 
         // 2. Snapping (Visual Tooltip Icons + Inline Single-Modifier Pill + Slide-Out Almost Max Slider)
         let snapHeader = addSectionHeader("Snapping", to: page)
-        snapHeader.isHidden = !swish.enabled
-        swishCollapsibleViews.append(WeakViewBox(snapHeader))
+        snapHeader.isHidden = !gestures.enabled
+        windowGestureCollapsibleViews.append(WeakViewBox(snapHeader))
 
         let snapCard = SettingsCard()
 
         func bindRow(
             title: String,
-            keyPath: WritableKeyPath<SwishConfig, SwishActionBinding>,
-            options: [SwishAction]
-        ) -> SwishActionRow {
-            SwishActionRow(
+            keyPath: WritableKeyPath<WindowGestureConfig, WindowGestureBinding>,
+            options: [WindowGestureAction]
+        ) -> WindowGestureActionRow {
+            WindowGestureActionRow(
                 title: title,
-                binding: swish[keyPath: keyPath],
+                binding: gestures[keyPath: keyPath],
                 options: options
             ) { [weak self] updated in
                 guard let self else { return }
-                var next = self.store.swishConfig
+                var next = self.store.windowGestureConfig
                 next[keyPath: keyPath] = updated
-                self.store.setSwishConfig(next)
+                self.store.setWindowGestureConfig(next)
             }
         }
 
         func bindGroupRow(
             title: String,
             imageProvider: @escaping (Bool) -> NSImage,
-            keyPath: WritableKeyPath<SwishConfig, SwishGroupBinding>
-        ) -> SwishGroupRow {
-            SwishGroupRow(
+            keyPath: WritableKeyPath<WindowGestureConfig, WindowGestureGroupBinding>
+        ) -> WindowGestureGroupRow {
+            WindowGestureGroupRow(
                 title: title,
-                group: swish[keyPath: keyPath],
+                group: gestures[keyPath: keyPath],
                 imageProvider: imageProvider
             ) { [weak self] updated in
                 guard let self else { return }
-                var next = self.store.swishConfig
+                var next = self.store.windowGestureConfig
                 next[keyPath: keyPath] = updated
-                self.store.setSwishConfig(next)
+                self.store.setWindowGestureConfig(next)
             }
         }
 
-        snapCard.addRow(bindRow(title: "Double-tap", keyPath: \.doubleTap, options: SwishAction.snapPickerOptions))
-        snapCard.addRow(bindRow(title: "Swipe up", keyPath: \.swipeUp, options: SwishAction.snapPickerOptions))
-        snapCard.addRow(bindRow(title: "Swipe up", keyPath: \.swipeUpAlt, options: SwishAction.snapPickerOptions))
-        snapCard.addRow(bindRow(title: "Swipe left", keyPath: \.swipeLeft, options: SwishAction.snapPickerOptions))
-        snapCard.addRow(bindRow(title: "Swipe right", keyPath: \.swipeRight, options: SwishAction.snapPickerOptions))
+        snapCard.addRow(bindRow(title: "Double-tap", keyPath: \.doubleTap, options: WindowGestureAction.snapPickerOptions))
+        snapCard.addRow(bindRow(title: "Swipe up", keyPath: \.swipeUp, options: WindowGestureAction.snapPickerOptions))
+        snapCard.addRow(bindRow(title: "Swipe up", keyPath: \.swipeUpAlt, options: WindowGestureAction.snapPickerOptions))
+        snapCard.addRow(bindRow(title: "Swipe left", keyPath: \.swipeLeft, options: WindowGestureAction.snapPickerOptions))
+        snapCard.addRow(bindRow(title: "Swipe right", keyPath: \.swipeRight, options: WindowGestureAction.snapPickerOptions))
         snapCard.addRow(
-            bindRow(title: "Swipe down", keyPath: \.swipeDown, options: SwishAction.snapPickerOptions),
+            bindRow(title: "Swipe down", keyPath: \.swipeDown, options: WindowGestureAction.snapPickerOptions),
             isNewFeature: store.isFeatureRowNew(
                 "windows.swipeDown", inSectionRawValue: SettingsSection.windows.rawValue)
         )
         snapCard.addRow(
             bindGroupRow(
                 title: "Quarters",
-                imageProvider: { BespokeGlyphs.swishGridIcon(columns: 2, rows: 2, isDisabled: $0) },
+                imageProvider: { BespokeGlyphs.windowGridIcon(columns: 2, rows: 2, isDisabled: $0) },
                 keyPath: \.quarters
             ))
         snapCard.addRow(
             bindGroupRow(
                 title: "Thirds",
-                imageProvider: { BespokeGlyphs.swishGridIcon(columns: 3, rows: 1, isDisabled: $0) },
+                imageProvider: { BespokeGlyphs.windowGridIcon(columns: 3, rows: 1, isDisabled: $0) },
                 keyPath: \.thirds
             ))
         snapCard.addRow(
             bindGroupRow(
                 title: "Sixths",
-                imageProvider: { BespokeGlyphs.swishGridIcon(columns: 3, rows: 2, isDisabled: $0) },
+                imageProvider: { BespokeGlyphs.windowGridIcon(columns: 3, rows: 2, isDisabled: $0) },
                 keyPath: \.sixths
             ))
-        snapCard.isHidden = !swish.enabled
+        snapCard.isHidden = !gestures.enabled
         addCard(snapCard, to: page)
-        swishCollapsibleViews.append(WeakViewBox(snapCard))
+        windowGestureCollapsibleViews.append(WeakViewBox(snapCard))
 
         // 3. Window & Display Actions
         let actionsHeader = addSectionHeader("Actions", to: page)
-        actionsHeader.isHidden = !swish.enabled
-        swishCollapsibleViews.append(WeakViewBox(actionsHeader))
+        actionsHeader.isHidden = !gestures.enabled
+        windowGestureCollapsibleViews.append(WeakViewBox(actionsHeader))
         let actionsCard = SettingsCard()
 
-        actionsCard.addRow(bindRow(title: "Pinch in", keyPath: \.pinchIn, options: SwishAction.windowActionPickerOptions))
-        actionsCard.addRow(bindRow(title: "Double pinch in", keyPath: \.pinchInTwice, options: SwishAction.windowActionPickerOptions))
-        actionsCard.addRow(bindRow(title: "Pinch out", keyPath: \.pinchOut, options: SwishAction.windowActionPickerOptions))
-        actionsCard.addRow(bindRow(title: "Swipe down", keyPath: \.swipeDownAlt, options: SwishAction.windowActionPickerOptions))
+        actionsCard.addRow(bindRow(title: "Pinch in", keyPath: \.pinchIn, options: WindowGestureAction.windowActionPickerOptions))
+        actionsCard.addRow(bindRow(title: "Double pinch in", keyPath: \.pinchInTwice, options: WindowGestureAction.windowActionPickerOptions))
+        actionsCard.addRow(bindRow(title: "Pinch out", keyPath: \.pinchOut, options: WindowGestureAction.windowActionPickerOptions))
+        actionsCard.addRow(bindRow(title: "Swipe down", keyPath: \.swipeDownAlt, options: WindowGestureAction.windowActionPickerOptions))
         actionsCard.addRow(
             bindGroupRow(
                 title: "Move between displays",
                 imageProvider: {
-                    BespokeGlyphs.swishActionIcon(
+                    BespokeGlyphs.windowGestureIcon(
                         for: .moveScreenRight, size: CGSize(width: 28, height: 20),
                         context: .settingsRow, isDisabled: $0)
                 },
@@ -966,7 +1127,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             bindGroupRow(
                 title: "Move between spaces",
                 imageProvider: {
-                    BespokeGlyphs.swishActionIcon(
+                    BespokeGlyphs.windowGestureIcon(
                         for: .moveSpaceRight, size: CGSize(width: 28, height: 20),
                         context: .settingsRow, isDisabled: $0)
                 },
@@ -974,17 +1135,17 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             ))
 
         let moveCursorRow = SettingsToggleRow(title: "Move cursor with window")
-        moveCursorRow.isOn = swish.moveCursorWithScreen
+        moveCursorRow.isOn = gestures.moveCursorWithScreen
         moveCursorRow.onToggle = { [weak self] on in
             guard let self else { return }
-            var next = self.store.swishConfig
+            var next = self.store.windowGestureConfig
             next.moveCursorWithScreen = on
-            self.store.setSwishConfig(next)
+            self.store.setWindowGestureConfig(next)
         }
         actionsCard.addRow(moveCursorRow)
-        actionsCard.isHidden = !swish.enabled
+        actionsCard.isHidden = !gestures.enabled
         addCard(actionsCard, to: page)
-        swishCollapsibleViews.append(WeakViewBox(actionsCard))
+        windowGestureCollapsibleViews.append(WeakViewBox(actionsCard))
 
         // 5. Focus Follows Mouse
         addSectionHeader("Focus", to: page)
@@ -1012,6 +1173,24 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             self.store.setHoverActivationDelayMs(Int(ms.rounded()))
         }
         hoverCard.addRow(delayRow)
+
+        let unminRow = SettingsToggleRow(
+            title: "Unminimize window on app switch",
+            infoPopoverText: "Automatically restores a minimized window when switching to an app that has no visible windows."
+        )
+        unminRow.isOn = store.toolsConfig.unminimizeOnAppSwitch
+        unminRow.onToggle = { [weak self] on in
+            guard let self else { return }
+            var next = self.store.toolsConfig
+            next.unminimizeOnAppSwitch = on
+            self.store.setToolsConfig(next)
+            if on && !AccessibilityMonitor.shared.isTrusted { Permissions.ensureAccessibility() }
+        }
+        hoverCard.addRow(
+            unminRow,
+            isNewFeature: store.isFeatureRowNew(
+                "windows.unminimizeOnSwitch", inSectionRawValue: SettingsSection.windows.rawValue)
+        )
         addCard(hoverCard, to: page)
     }
 
@@ -1073,9 +1252,339 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         }
         barCard.addRow(timeRow)
         addCard(barCard, to: page)
+
+        if ProtectionIndicatorController.isFeatureSupported {
+            buildProtectionOverrideSection(in: page)
+            ProtectionIndicatorController.shared.refreshStatusForUI()
+        }
+
+        addSectionHeader("Controls", to: page)
+        let controlsCard = SettingsCard()
+        let soundInputRow = SettingsToggleRow(
+            title: "Sound item shows input devices",
+            infoPopoverText: "Clicking the Sound icon in the menu bar opens the expanded Output and Input device list without holding Option."
+        )
+        soundInputRow.isOn = store.toolsConfig.soundMenuShowsInputDevices
+        soundInputRow.onToggle = { [weak self] on in
+            guard let self else { return }
+            var next = self.store.toolsConfig
+            next.soundMenuShowsInputDevices = on
+            self.store.setToolsConfig(next)
+            if on && !AccessibilityMonitor.shared.isTrusted { Permissions.ensureAccessibility() }
+        }
+        controlsCard.addRow(
+            soundInputRow,
+            isNewFeature: store.isFeatureRowNew(
+                "menuBar.soundInputDevices", inSectionRawValue: SettingsSection.menuBar.rawValue)
+        )
+        addCard(controlsCard, to: page)
     }
 
-    // MARK: - Pane: Stats (Dedicated iStat Section)
+    private func buildProtectionOverrideSection(in page: NSStackView) {
+        let cfg = store.protectionIndicatorConfig
+
+        addSectionHeader("Protection Override", to: page)
+        let card = SettingsCard()
+        protectionCard = card
+
+        let modes = ProtectionLiveActivityMode.allCases
+        let liveRow = SettingsPopupRow(
+            title: "Live Activity",
+            items: modes.map(\.title),
+            infoPopoverText:
+                "Controls whether macOS shows a Live Activity when an app uses Protection Override.\n\nKeep Live Activity enabled for apps or AI agents you don't fully trust so you can see whenever they control your Mac."
+        )
+        liveRow.select(index: modes.firstIndex(of: cfg.liveActivityMode) ?? 0)
+        liveRow.onSelectIndex = { [weak self] idx in
+            guard let self, idx < modes.count else { return }
+            var next = self.store.protectionIndicatorConfig
+            next.liveActivityMode = modes[idx]
+            self.store.setProtectionIndicatorConfig(next)
+            self.refreshProtectionControls()
+        }
+        protectionLiveActivityRow = liveRow
+        card.addRow(
+            liveRow,
+            isNewFeature: store.isFeatureRowNew(
+                "menuBar.protectionOverride", inSectionRawValue: SettingsSection.menuBar.rawValue)
+        )
+
+        // Nested Per-App controls right under Live Activity (shown only in Per App mode)
+        let nestedWrap = NSStackView()
+        nestedWrap.orientation = .vertical
+        nestedWrap.alignment = .leading
+        nestedWrap.spacing = 0
+        nestedWrap.translatesAutoresizingMaskIntoConstraints = false
+
+        let showForNewRow = SettingsToggleRow(
+            title: "Show for new apps",
+            symbolName: "arrow.turn.down.right",
+            leadingIndent: 16
+        )
+        showForNewRow.isOn = !cfg.hideNewApps
+        showForNewRow.onToggle = { [weak self] showForNew in
+            guard let self else { return }
+            var next = self.store.protectionIndicatorConfig
+            next.hideNewApps = !showForNew
+            self.store.setProtectionIndicatorConfig(next)
+        }
+        nestedWrap.addArrangedSubview(showForNewRow)
+        showForNewRow.leadingAnchor.constraint(equalTo: nestedWrap.leadingAnchor).isActive = true
+        showForNewRow.trailingAnchor.constraint(equalTo: nestedWrap.trailingAnchor).isActive = true
+
+        let nestedSep1 = makeNestedDivider(in: nestedWrap, leftInset: 30)
+        nestedWrap.addArrangedSubview(nestedSep1)
+        nestedSep1.leadingAnchor.constraint(equalTo: nestedWrap.leadingAnchor, constant: 30).isActive = true
+        nestedSep1.trailingAnchor.constraint(equalTo: nestedWrap.trailingAnchor, constant: -14).isActive = true
+
+        let clientsList = ProtectionClientsListView(
+            onToggle: { clientID, showLiveActivity in
+                ProtectionIndicatorController.shared.setClientHidden(
+                    !showLiveActivity, clientID: clientID)
+            },
+            onRemove: { clientID in
+                ProtectionIndicatorController.shared.removeSelectedClient(clientID: clientID)
+            }
+        )
+        clientsList.translatesAutoresizingMaskIntoConstraints = false
+        protectionClientsListView = clientsList
+        nestedWrap.addArrangedSubview(clientsList)
+        clientsList.leadingAnchor.constraint(equalTo: nestedWrap.leadingAnchor).isActive = true
+        clientsList.trailingAnchor.constraint(equalTo: nestedWrap.trailingAnchor).isActive = true
+
+        let nestedSep2 = makeNestedDivider(in: nestedWrap, leftInset: 30)
+        nestedWrap.addArrangedSubview(nestedSep2)
+        nestedSep2.leadingAnchor.constraint(equalTo: nestedWrap.leadingAnchor, constant: 30).isActive = true
+        nestedSep2.trailingAnchor.constraint(equalTo: nestedWrap.trailingAnchor, constant: -14).isActive = true
+
+        let addFooter = NSView()
+        let addBtn = SubtlePillButton(title: "Add App…", symbolName: "plus", role: .neutral)
+        addBtn.onClick = { [weak self] in self?.presentAddProtectionAppPanel() }
+        addBtn.translatesAutoresizingMaskIntoConstraints = false
+        addFooter.addSubview(addBtn)
+        NSLayoutConstraint.activate([
+            addBtn.leadingAnchor.constraint(equalTo: addFooter.leadingAnchor, constant: 30),
+            addBtn.topAnchor.constraint(equalTo: addFooter.topAnchor, constant: 8),
+            addBtn.bottomAnchor.constraint(equalTo: addFooter.bottomAnchor, constant: -8),
+        ])
+        nestedWrap.addArrangedSubview(addFooter)
+        addFooter.leadingAnchor.constraint(equalTo: nestedWrap.leadingAnchor).isActive = true
+        addFooter.trailingAnchor.constraint(equalTo: nestedWrap.trailingAnchor).isActive = true
+
+        protectionSelectedContainer = nestedWrap
+        card.addRow(nestedWrap)
+
+        let iconToggle = SettingsToggleRow(
+            title: "Hide menu bar icon",
+            infoPopoverText:
+                "macOS shows a fallback icon in the menu bar whenever a Live Activity is hidden. Turn this on to hide that icon too — apps you didn't hide will still show their Live Activity."
+        )
+        iconToggle.isOn = cfg.hideMenuBarIcon
+        iconToggle.onToggle = { [weak self] on in
+            guard let self else { return }
+            var next = self.store.protectionIndicatorConfig
+            next.hideMenuBarIcon = on
+            self.store.setProtectionIndicatorConfig(next)
+            self.refreshProtectionControls()
+        }
+        protectionMenuBarToggle = iconToggle
+        card.addRow(iconToggle)
+
+        let uaRow = makeProtectionAccessRow(
+            title: "Allow access to Live Activity settings",
+            buttonTitle: "Allow…"
+        ) {
+            ProtectionIndicatorController.shared.requestAccess(.universalAccess)
+        }
+        protectionUAAccessRow = uaRow
+        card.addRow(uaRow)
+
+        let ccRow = makeProtectionAccessRow(
+            title: "Allow access to Menu Bar settings",
+            buttonTitle: "Allow…"
+        ) {
+            ProtectionIndicatorController.shared.requestAccess(.controlCenter)
+        }
+        protectionCCAccessRow = ccRow
+        card.addRow(ccRow)
+
+        let statusWrap = NSView()
+        let statusStack = NSStackView()
+        statusStack.orientation = .horizontal
+        statusStack.alignment = .centerY
+        statusStack.spacing = 8
+        statusStack.translatesAutoresizingMaskIntoConstraints = false
+        statusWrap.addSubview(statusStack)
+
+        let dot = NSView()
+        dot.wantsLayer = true
+        dot.layer?.cornerRadius = 4
+        dot.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            dot.widthAnchor.constraint(equalToConstant: 8),
+            dot.heightAnchor.constraint(equalToConstant: 8),
+        ])
+        protectionStatusDot = dot
+
+        let statusLbl = NSTextField(labelWithString: "")
+        statusLbl.font = .systemFont(ofSize: 12)
+        statusLbl.textColor = .secondaryLabelColor
+        statusLbl.lineBreakMode = .byTruncatingTail
+        protectionStatusLabel = statusLbl
+
+        let statusSpacer = NSView()
+        statusSpacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+
+        let reapplyBtn = SubtlePillButton(title: "Reapply", role: .neutral)
+        reapplyBtn.toolTip = "Re-hide the Protection Override menu bar icon immediately"
+        reapplyBtn.onClick = {
+            ProtectionIndicatorController.shared.reapplyNow()
+        }
+        protectionReapplyButton = reapplyBtn
+
+        statusStack.addArrangedSubview(dot)
+        statusStack.addArrangedSubview(statusLbl)
+        statusStack.addArrangedSubview(statusSpacer)
+        statusStack.addArrangedSubview(reapplyBtn)
+
+        NSLayoutConstraint.activate([
+            statusStack.leadingAnchor.constraint(equalTo: statusWrap.leadingAnchor, constant: 14),
+            statusStack.trailingAnchor.constraint(equalTo: statusWrap.trailingAnchor, constant: -14),
+            statusStack.topAnchor.constraint(equalTo: statusWrap.topAnchor, constant: 8),
+            statusStack.bottomAnchor.constraint(equalTo: statusWrap.bottomAnchor, constant: -8),
+        ])
+        protectionStatusRow = statusWrap
+        card.addRow(statusWrap)
+
+        addCard(card, to: page)
+        refreshProtectionControls()
+    }
+
+    private func makeNestedDivider(in view: NSView, leftInset: CGFloat) -> NSView {
+        let sep = NSView()
+        sep.wantsLayer = true
+        let isDark = view.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        sep.layer?.backgroundColor =
+            (isDark
+                ? NSColor.white.withAlphaComponent(0.07)
+                : NSColor.black.withAlphaComponent(0.07))
+            .cgColor
+        sep.translatesAutoresizingMaskIntoConstraints = false
+        sep.heightAnchor.constraint(equalToConstant: 1).isActive = true
+        _ = leftInset
+        return sep
+    }
+
+    private func makeProtectionAccessRow(
+        title: String, buttonTitle: String, onClick: @escaping () -> Void
+    ) -> NSView {
+        let wrap = NSView()
+        let row = NSStackView()
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        row.spacing = 8
+        row.translatesAutoresizingMaskIntoConstraints = false
+        wrap.addSubview(row)
+
+        let dot = NSView()
+        dot.wantsLayer = true
+        dot.layer?.cornerRadius = 4
+        dot.layer?.backgroundColor = NSColor.systemOrange.cgColor
+        dot.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            dot.widthAnchor.constraint(equalToConstant: 8),
+            dot.heightAnchor.constraint(equalToConstant: 8),
+        ])
+
+        let lbl = NSTextField(labelWithString: title)
+        lbl.font = .systemFont(ofSize: 12.5)
+        lbl.textColor = .secondaryLabelColor
+
+        let spacer = NSView()
+        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+
+        let btn = SubtlePillButton(title: buttonTitle, role: .prominent)
+        btn.onClick = onClick
+
+        row.addArrangedSubview(dot)
+        row.addArrangedSubview(lbl)
+        row.addArrangedSubview(spacer)
+        row.addArrangedSubview(btn)
+
+        NSLayoutConstraint.activate([
+            row.leadingAnchor.constraint(equalTo: wrap.leadingAnchor, constant: 14),
+            row.trailingAnchor.constraint(equalTo: wrap.trailingAnchor, constant: -14),
+            row.topAnchor.constraint(equalTo: wrap.topAnchor, constant: 8),
+            row.bottomAnchor.constraint(equalTo: wrap.bottomAnchor, constant: -8),
+        ])
+        return wrap
+    }
+
+    private func refreshProtectionControls() {
+        guard let card = protectionCard else { return }
+        let cfg = store.protectionIndicatorConfig
+        let snap = ProtectionIndicatorController.shared.snapshot
+
+        let needsUA = cfg.liveActivityMode.hides && !snap.universalAccessWritable
+        let needsCC = cfg.hideMenuBarIcon && !snap.controlCenterReadable
+
+        if let uaRow = protectionUAAccessRow { card.setRow(uaRow, hidden: !needsUA) }
+        if let ccRow = protectionCCAccessRow { card.setRow(ccRow, hidden: !needsCC) }
+
+        let showStatus = cfg.isActive && !needsUA && !needsCC
+        if let statusRow = protectionStatusRow { card.setRow(statusRow, hidden: !showStatus) }
+
+        if showStatus {
+            let color: NSColor
+            let text: String
+            if let err = snap.statusError {
+                color = .systemOrange
+                text = err
+            } else if cfg.hideMenuBarIcon && snap.iconCurrentlyVisible {
+                color = .systemOrange
+                text = "Menu bar icon is currently visible"
+            } else if cfg.liveActivityMode.hides && cfg.hideMenuBarIcon {
+                color = .systemGreen
+                text = "Hiding Live Activity and menu bar icon"
+            } else if cfg.liveActivityMode.hides {
+                color = .systemGreen
+                text = cfg.liveActivityMode == .allApps
+                    ? "Hiding Live Activity for all apps"
+                    : "Hiding Live Activity for selected apps"
+            } else {
+                color = .systemGreen
+                text = "Hiding Protection Override menu bar icon"
+            }
+            protectionStatusDot?.layer?.backgroundColor = color.cgColor
+            protectionStatusLabel?.stringValue = text
+            protectionReapplyButton?.isHidden = !cfg.hideMenuBarIcon
+        }
+
+        let showSelected = (cfg.liveActivityMode == .selectedApps)
+        if let nested = protectionSelectedContainer {
+            card.setRow(nested, hidden: !showSelected)
+        }
+
+        if showSelected, let listView = protectionClientsListView {
+            listView.update(clients: snap.clients)
+        }
+        detailDocument.layoutSubtreeIfNeeded()
+    }
+
+    private func presentAddProtectionAppPanel() {
+        let panel = NSOpenPanel()
+        panel.title = "Choose Application"
+        panel.directoryURL = URL(fileURLWithPath: "/Applications", isDirectory: true)
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.allowedContentTypes = [.application]
+        panel.prompt = "Add"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        ProtectionIndicatorController.shared.addSelectedApp(bundleURL: url)
+    }
+
+    // MARK: - Pane: Stats
 
     private func buildStatsPane(in page: NSStackView) {
         addSectionHeader("Popover modules", to: page, isFirst: true)
@@ -1145,6 +1654,344 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         )
         modCard.setRow(onlineRow, hidden: !store.statsConfig.showNetwork)
         addCard(modCard, to: page)
+    }
+
+    // MARK: - Pane: Tools
+
+    private func buildToolsPane(in page: NSStackView) {
+        let tools = store.toolsConfig
+
+        // 1. Keep Awake
+        addSectionHeader("Keep awake", to: page, isFirst: true)
+        let awakeCard = SettingsCard()
+
+        let awakeToggle = SettingsToggleRow(
+            title: "Keep Mac awake",
+            leadingImage: KeepAwakeGlyph.menuBarIcon(
+                allowDisplaySleep: tools.allowDisplaySleep,
+                size: NSSize(width: 24, height: 15)
+            ),
+            infoPopoverText: "Prevents your Mac from sleeping using native macOS power assertions and shows a menu bar icon while active."
+        )
+        awakeToggle.isOn = KeepAwakeController.shared.isActive
+        awakeToggle.onToggle = { [weak self] on in
+            guard let self else { return }
+            KeepAwakeController.shared.setActive(on, mode: self.store.toolsConfig.keepAwakeMode)
+        }
+        keepAwakeToggleRow = awakeToggle
+        awakeCard.addRow(
+            awakeToggle,
+            isNewFeature: store.isFeatureRowNew(
+                "tools.keepAwake", inSectionRawValue: SettingsSection.tools.rawValue)
+        )
+
+        let allowDisplaySleepRow = SettingsToggleRow(
+            title: "Allow display to sleep",
+            infoPopoverText: "Off by default so both your Mac and display stay awake. Turn on to keep your Mac awake while letting the screen turn off."
+        )
+        allowDisplaySleepRow.isOn = tools.allowDisplaySleep
+        allowDisplaySleepRow.onToggle = { on in
+            KeepAwakeController.shared.setAllowDisplaySleep(on)
+        }
+        keepAwakeSleepToggleRow = allowDisplaySleepRow
+        awakeCard.addRow(allowDisplaySleepRow)
+
+        awakeCard.addRow(
+            makeShortcutRow(
+                title: "Shortcut",
+                shortcut: tools.keepAwakeShortcut
+            ) { [weak self] recorded in
+                guard let self else { return recorded }
+                var next = self.store.toolsConfig
+                next.keepAwakeShortcut = recorded
+                self.store.setToolsConfig(next)
+                if recorded != nil && !AccessibilityMonitor.shared.isTrusted {
+                    Permissions.ensureAccessibility()
+                }
+                return recorded
+            }
+        )
+        addCard(awakeCard, to: page)
+
+        // 2. Cleaning Mode
+        addSectionHeader("Cleaning mode", to: page)
+        let cleanCard = SettingsCard()
+        cleanCard.addRow(
+            makeActionLinkRow(
+                title: "Lock screen & input for cleaning",
+                buttonTitle: "Start",
+                symbolName: "sparkles",
+                infoPopoverText: "Turns all displays pure black so dust and smudges stand out, and locks your keyboard and trackpad. Press Esc 5 times in a row to unlock."
+            ) {
+                CleaningModeController.shared.activate()
+            },
+            isNewFeature: store.isFeatureRowNew(
+                "tools.cleaningMode", inSectionRawValue: SettingsSection.tools.rawValue)
+        )
+        cleanCard.addRow(
+            makeShortcutRow(
+                title: "Shortcut",
+                shortcut: tools.cleaningModeShortcut
+            ) { [weak self] recorded in
+                guard let self else { return recorded }
+                var next = self.store.toolsConfig
+                next.cleaningModeShortcut = recorded
+                self.store.setToolsConfig(next)
+                if recorded != nil && !AccessibilityMonitor.shared.isTrusted {
+                    Permissions.ensureAccessibility()
+                }
+                return recorded
+            }
+        )
+        addCard(cleanCard, to: page)
+
+        // 3. Mute Microphone
+        addSectionHeader("Microphone", to: page)
+        let micCard = SettingsCard()
+
+        let micToggle = SettingsToggleRow(
+            title: "Mute microphone",
+            symbolName: "mic.slash.fill",
+            infoPopoverText: "Mutes the default input device system-wide via CoreAudio without using Microphone permission or lighting the orange mic indicator."
+        )
+        micToggle.isOn = MicrophoneMuteController.shared.isMuted
+        micToggle.onToggle = { on in
+            MicrophoneMuteController.shared.setMuted(on, showToast: false)
+        }
+        micMuteToggleRow = micToggle
+        micCard.addRow(
+            micToggle,
+            isNewFeature: store.isFeatureRowNew(
+                "tools.muteMic", inSectionRawValue: SettingsSection.tools.rawValue)
+        )
+
+        let micIconRow = SettingsToggleRow(title: "Show menu bar icon when muted")
+        micIconRow.isOn = tools.showMuteMicMenuBarIcon
+        micIconRow.onToggle = { [weak self] on in
+            guard let self else { return }
+            var next = self.store.toolsConfig
+            next.showMuteMicMenuBarIcon = on
+            self.store.setToolsConfig(next)
+        }
+        micCard.addRow(micIconRow)
+
+        micCard.addRow(
+            makeShortcutRow(
+                title: "Shortcut",
+                shortcut: tools.muteMicShortcut
+            ) { [weak self] recorded in
+                guard let self else { return recorded }
+                var next = self.store.toolsConfig
+                next.muteMicShortcut = recorded
+                self.store.setToolsConfig(next)
+                if recorded != nil && !AccessibilityMonitor.shared.isTrusted {
+                    Permissions.ensureAccessibility()
+                }
+                return recorded
+            }
+        )
+        addCard(micCard, to: page)
+
+        // 4. Files & Disk Images
+        addSectionHeader("Files & disk images", to: page)
+        let filesCard = SettingsCard()
+
+        let finderCutRow = SettingsToggleRow(
+            title: "Cut & paste in Finder (⌘X / ⌘V)",
+            infoPopoverText: "Use ⌘X to cut and ⌘V to move files in Finder with a subtle toast. Text fields and file renaming are unaffected."
+        )
+        finderCutRow.isOn = tools.finderCutPasteEnabled
+        finderCutRow.onToggle = { [weak self] on in
+            guard let self else { return }
+            var next = self.store.toolsConfig
+            next.finderCutPasteEnabled = on
+            self.store.setToolsConfig(next)
+            if on && !AccessibilityMonitor.shared.isTrusted { Permissions.ensureAccessibility() }
+        }
+        filesCard.addRow(
+            finderCutRow,
+            isNewFeature: store.isFeatureRowNew(
+                "tools.finderCutPaste", inSectionRawValue: SettingsSection.tools.rawValue)
+        )
+
+        let dmgRow = SettingsToggleRow(
+            title: "One-click DMG app installer",
+            infoPopoverText: "Shows a compact popup whenever a .dmg containing an app mounts, letting you install to Applications and eject in one click."
+        )
+        dmgRow.isOn = tools.dmgInstallerEnabled
+
+        let dmgTrashRow = SettingsToggleRow(
+            title: "Move DMG to Trash after installing",
+            symbolName: "arrow.turn.down.right",
+            leadingIndent: 16
+        )
+        dmgTrashRow.isOn = tools.dmgAutoTrashAfterInstall
+        dmgTrashRow.onToggle = { [weak self] on in
+            guard let self else { return }
+            var next = self.store.toolsConfig
+            next.dmgAutoTrashAfterInstall = on
+            self.store.setToolsConfig(next)
+        }
+
+        dmgRow.onToggle = { [weak self, weak filesCard, weak dmgTrashRow, weak page] on in
+            guard let self else { return }
+            var next = self.store.toolsConfig
+            next.dmgInstallerEnabled = on
+            self.store.setToolsConfig(next)
+            guard let filesCard, let dmgTrashRow else { return }
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.16
+                ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                ctx.allowsImplicitAnimation = true
+                filesCard.setRow(dmgTrashRow, hidden: !on)
+                page?.layoutSubtreeIfNeeded()
+            }
+        }
+
+        filesCard.addRow(
+            dmgRow,
+            isNewFeature: store.isFeatureRowNew(
+                "tools.dmgInstaller", inSectionRawValue: SettingsSection.tools.rawValue)
+        )
+        filesCard.addRow(dmgTrashRow)
+        filesCard.setRow(dmgTrashRow, hidden: !tools.dmgInstallerEnabled)
+        addCard(filesCard, to: page)
+
+        // 5. Dock Spacers
+        addSectionHeader("Dock", to: page)
+        let dockCard = SettingsCard()
+        dockCard.addRow(
+            makeDockSpacerRow(),
+            isNewFeature: store.isFeatureRowNew(
+                "tools.dockSpacers", inSectionRawValue: SettingsSection.tools.rawValue)
+        )
+        addCard(dockCard, to: page)
+
+        refreshToolsControls()
+    }
+
+    private func makeShortcutRow(
+        title: String,
+        symbolName: String? = nil,
+        leadingIndent: CGFloat = 0,
+        shortcut: KeyShortcut?,
+        onCommit: @escaping (KeyShortcut?) -> KeyShortcut?
+    ) -> NSView {
+        let container = NSView()
+        let row = NSStackView()
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        row.spacing = 10
+        row.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(row)
+
+        if let symbolName {
+            let icon = NSImageView()
+            icon.image = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)
+            icon.contentTintColor = leadingIndent > 0 ? .tertiaryLabelColor : .secondaryLabelColor
+            icon.translatesAutoresizingMaskIntoConstraints = false
+            icon.widthAnchor.constraint(equalToConstant: 16).isActive = true
+            icon.heightAnchor.constraint(equalToConstant: 16).isActive = true
+            row.addArrangedSubview(icon)
+        }
+
+        let titleLbl = NSTextField(labelWithString: title)
+        titleLbl.font = .systemFont(ofSize: leadingIndent > 0 ? 12.5 : 13, weight: .regular)
+        titleLbl.textColor = leadingIndent > 0 ? .secondaryLabelColor : .labelColor
+        row.addArrangedSubview(titleLbl)
+
+        let spacer = NSView()
+        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        row.addArrangedSubview(spacer)
+
+        let field = ShortcutRecorderField(frame: .zero)
+        field.shortcut = shortcut
+        field.translatesAutoresizingMaskIntoConstraints = false
+        field.widthAnchor.constraint(equalToConstant: 118).isActive = true
+        field.onCommit = { [weak field] captured in
+            let finalShortcut = onCommit(captured)
+            field?.shortcut = finalShortcut
+        }
+        toolsShortcutFields.append(field)
+        row.addArrangedSubview(field)
+
+        NSLayoutConstraint.activate([
+            row.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 14 + leadingIndent),
+            row.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -14),
+            row.topAnchor.constraint(equalTo: container.topAnchor, constant: leadingIndent > 0 ? 7 : 8),
+            row.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: leadingIndent > 0 ? -7 : -8),
+        ])
+        return container
+    }
+
+    private func makeDockSpacerRow() -> NSView {
+        let container = NSView()
+        let row = NSStackView()
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        row.spacing = 8
+        row.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(row)
+
+        let titleLbl = NSTextField(labelWithString: "Add Dock spacer")
+        titleLbl.font = .systemFont(ofSize: 13)
+        titleLbl.textColor = .labelColor
+        row.addArrangedSubview(titleLbl)
+
+        let spacer = NSView()
+        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        row.addArrangedSubview(spacer)
+
+        let infoBtn = InfoHoverPopoverButton(
+            infoText: "Appends a blank spacer tile to your Dock and refreshes it. Drag the spacer into position, or drag it off the Dock to remove it."
+        )
+        row.addArrangedSubview(infoBtn)
+
+        let regularBtn = SubtlePillButton(title: "Regular", symbolName: "plus", role: .neutral)
+        regularBtn.onClick = { [weak self] in
+            if DockSpacerController.addSpacer(small: false) {
+                self?.toastView.showTransient(
+                    text: "Added Dock spacer",
+                    symbolName: "checkmark.circle.fill",
+                    tint: .systemGreen
+                )
+            }
+        }
+
+        let smallBtn = SubtlePillButton(title: "Small", symbolName: "plus", role: .neutral)
+        smallBtn.onClick = { [weak self] in
+            if DockSpacerController.addSpacer(small: true) {
+                self?.toastView.showTransient(
+                    text: "Added small Dock spacer",
+                    symbolName: "checkmark.circle.fill",
+                    tint: .systemGreen
+                )
+            }
+        }
+
+        row.addArrangedSubview(regularBtn)
+        row.addArrangedSubview(smallBtn)
+
+        NSLayoutConstraint.activate([
+            row.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 14),
+            row.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -14),
+            row.topAnchor.constraint(equalTo: container.topAnchor, constant: 9),
+            row.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -9),
+        ])
+        return container
+    }
+
+    private func refreshToolsControls() {
+        keepAwakeToggleRow?.isOn = KeepAwakeController.shared.isActive
+        let allowSleep = store.toolsConfig.allowDisplaySleep
+        keepAwakeSleepToggleRow?.isOn = allowSleep
+        keepAwakeToggleRow?.setLeadingImage(
+            KeepAwakeGlyph.menuBarIcon(
+                allowDisplaySleep: allowSleep,
+                size: NSSize(width: 24, height: 15)
+            )
+        )
+        micMuteToggleRow?.isOn = MicrophoneMuteController.shared.isMuted
     }
 
     // MARK: - Actions & Refresh
@@ -1227,6 +2074,9 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             pairs[key]?.cancelRecording()
             pairs[key]?.display(store.assignment(for: key))
         }
+        for field in toolsShortcutFields {
+            field.cancelRecording()
+        }
     }
 
     private func commit(_ assignment: FunctionRowAssignment, for key: FunctionRowKey) {
@@ -1246,7 +2096,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         refreshAccessControls()
     }
 
-    @objc private func resetSwishConfig() {
+    @objc private func resetWindowGestureConfig() {
         guard let hostWindow = window else { return }
         cancelRecordings()
         let confirm = ConfirmationSheetController(
@@ -1258,7 +2108,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             guard let self else { return }
             self.activeConfirmSheet = nil
             guard confirmed else { return }
-            self.store.setSwishConfig(SwishConfig())
+            self.store.setWindowGestureConfig(WindowGestureConfig())
             self.rebuildCurrentPane(preserveScroll: true)
         }
         activeConfirmSheet = confirm
@@ -1287,4 +2137,296 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
 
 private final class FlippedClipContentView: NSView {
     override var isFlipped: Bool { true }
+}
+
+/// Native AppKit `NSTableView` list for Selected Apps using built-in `NSTableViewRowAction`
+/// (native macOS two-finger swipe-left physics, spring resistance, full-swipe haptics, and collapse).
+@MainActor
+private final class ProtectionClientsListView: NSView, NSTableViewDataSource, NSTableViewDelegate {
+    private static let rowHeight: CGFloat = 34
+    private static let emptyHeight: CGFloat = 34
+    private static let cellIdentifier = NSUserInterfaceItemIdentifier("ProtectionClientCell")
+
+    private let onToggle: (String, Bool) -> Void
+    private let onRemove: (String) -> Void
+
+    private var clients: [ProtectionOverrideClient] = []
+    private var renderedSignature = ""
+
+    private let scrollView = PassthroughVerticalScrollView()
+    private let tableView = NSTableView()
+    private let emptyLabel = NSTextField(
+        labelWithString: "No apps detected yet. Add an app below or grant Protection Override to an app.")
+    private var heightConstraint: NSLayoutConstraint!
+
+    init(
+        onToggle: @escaping (String, Bool) -> Void,
+        onRemove: @escaping (String) -> Void
+    ) {
+        self.onToggle = onToggle
+        self.onRemove = onRemove
+        super.init(frame: .zero)
+
+        let col = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("Client"))
+        col.resizingMask = .autoresizingMask
+        tableView.addTableColumn(col)
+        tableView.headerView = nil
+        tableView.backgroundColor = .clear
+        tableView.selectionHighlightStyle = .none
+        tableView.intercellSpacing = .zero
+        tableView.rowHeight = Self.rowHeight
+        tableView.style = .plain
+        tableView.gridStyleMask = []
+        tableView.usesAutomaticRowHeights = false
+        tableView.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
+        tableView.dataSource = self
+        tableView.delegate = self
+
+        let ctxMenu = NSMenu()
+        let removeItem = NSMenuItem(
+            title: "Remove from List", action: #selector(removeClickedRow), keyEquivalent: "")
+        removeItem.target = self
+        ctxMenu.addItem(removeItem)
+        tableView.menu = ctxMenu
+
+        scrollView.documentView = tableView
+        scrollView.drawsBackground = false
+        scrollView.borderType = .noBorder
+        scrollView.hasVerticalScroller = false
+        scrollView.hasHorizontalScroller = false
+        scrollView.autohidesScrollers = true
+        scrollView.verticalScrollElasticity = .none
+        scrollView.horizontalScrollElasticity = .none
+        scrollView.automaticallyAdjustsContentInsets = false
+        scrollView.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(scrollView)
+
+        emptyLabel.font = .systemFont(ofSize: 12)
+        emptyLabel.textColor = .tertiaryLabelColor
+        emptyLabel.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(emptyLabel)
+
+        heightConstraint = heightAnchor.constraint(equalToConstant: Self.emptyHeight)
+        NSLayoutConstraint.activate([
+            heightConstraint,
+            scrollView.leadingAnchor.constraint(equalTo: leadingAnchor),
+            scrollView.trailingAnchor.constraint(equalTo: trailingAnchor),
+            scrollView.topAnchor.constraint(equalTo: topAnchor),
+            scrollView.bottomAnchor.constraint(equalTo: bottomAnchor),
+
+            emptyLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 30),
+            emptyLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
+            emptyLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
+
+    func update(clients newClients: [ProtectionOverrideClient]) {
+        let sig = newClients.map { "\($0.id):\($0.isLiveActivityHidden)" }.joined(separator: "|")
+        guard sig != renderedSignature else { return }
+        renderedSignature = sig
+        clients = newClients
+
+        let isEmpty = clients.isEmpty
+        emptyLabel.isHidden = !isEmpty
+        scrollView.isHidden = isEmpty
+        heightConstraint.constant = isEmpty
+            ? Self.emptyHeight
+            : CGFloat(clients.count) * Self.rowHeight
+        tableView.reloadData()
+    }
+
+    func numberOfRows(in tableView: NSTableView) -> Int {
+        clients.count
+    }
+
+    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        guard row >= 0 && row < clients.count else { return nil }
+        let client = clients[row]
+        let cell =
+            (tableView.makeView(withIdentifier: Self.cellIdentifier, owner: self)
+                as? ProtectionClientCellView)
+            ?? {
+                let c = ProtectionClientCellView()
+                c.identifier = Self.cellIdentifier
+                return c
+            }()
+
+        let appPath =
+            client.bundlePath
+            ?? NSWorkspace.shared.urlForApplication(withBundleIdentifier: client.id)?.path
+            ?? (client.id.hasPrefix("/") ? client.id : nil)
+        let icon: NSImage
+        if let appPath, FileManager.default.fileExists(atPath: appPath) {
+            icon = NSWorkspace.shared.icon(forFile: appPath)
+        } else {
+            icon = NSImage(systemSymbolName: "app.fill", accessibilityDescription: nil) ?? NSImage()
+        }
+        icon.size = NSSize(width: 18, height: 18)
+
+        let clientID = client.id
+        cell.configure(
+            title: client.displayName,
+            icon: icon,
+            isLiveActivityEnabled: !client.isLiveActivityHidden,
+            showTopDivider: row > 0
+        ) { [weak self] showLiveActivity in
+            self?.onToggle(clientID, showLiveActivity)
+        }
+        return cell
+    }
+
+    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
+        let rv = NSTableRowView()
+        rv.backgroundColor = .clear
+        return rv
+    }
+
+    func tableView(
+        _ tableView: NSTableView,
+        rowActionsForRow row: Int,
+        edge: NSTableView.RowActionEdge
+    ) -> [NSTableViewRowAction] {
+        guard edge == .trailing, row >= 0, row < clients.count else { return [] }
+        let client = clients[row]
+        let removeAction = NSTableViewRowAction(style: .destructive, title: "Remove") {
+            [weak self] _, targetRow in
+            guard let self else { return }
+            let id = (targetRow >= 0 && targetRow < self.clients.count)
+                ? self.clients[targetRow].id
+                : client.id
+            if targetRow >= 0 && targetRow < self.clients.count {
+                self.clients.remove(at: targetRow)
+                self.renderedSignature = self.clients
+                    .map { "\($0.id):\($0.isLiveActivityHidden)" }.joined(separator: "|")
+                self.tableView.removeRows(at: IndexSet(integer: targetRow), withAnimation: .slideUp)
+                let isEmpty = self.clients.isEmpty
+                self.emptyLabel.isHidden = !isEmpty
+                self.scrollView.isHidden = isEmpty
+                self.heightConstraint.constant = isEmpty
+                    ? Self.emptyHeight
+                    : CGFloat(self.clients.count) * Self.rowHeight
+            }
+            self.onRemove(id)
+        }
+        removeAction.backgroundColor = .systemRed
+        return [removeAction]
+    }
+
+    @objc private func removeClickedRow() {
+        let row = tableView.clickedRow
+        guard row >= 0 && row < clients.count else { return }
+        onRemove(clients[row].id)
+    }
+}
+
+/// Forwards vertical trackpad/wheel scrolling to the outer Settings `NSScrollView` while leaving
+/// horizontal two-finger swipes intact for `NSTableView`'s native `NSTableViewRowAction` engine.
+@MainActor
+private final class PassthroughVerticalScrollView: NSScrollView {
+    override func scrollWheel(with event: NSEvent) {
+        if !event.hasPreciseScrollingDeltas
+            || abs(event.scrollingDeltaY) > abs(event.scrollingDeltaX)
+        {
+            nextResponder?.scrollWheel(with: event)
+        } else {
+            super.scrollWheel(with: event)
+        }
+    }
+}
+
+@MainActor
+private final class ProtectionClientCellView: NSTableCellView {
+    private let divider = NSView()
+    private let iconView = NSImageView()
+    private let titleLabel = NSTextField(labelWithString: "")
+    private let toggleSwitch = NSSwitch()
+    private var onToggle: ((Bool) -> Void)?
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+
+        divider.wantsLayer = true
+        divider.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(divider)
+
+        let row = NSStackView()
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        row.spacing = 10
+        row.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(row)
+
+        iconView.imageScaling = .scaleProportionallyDown
+        iconView.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            iconView.widthAnchor.constraint(equalToConstant: 18),
+            iconView.heightAnchor.constraint(equalToConstant: 18),
+        ])
+
+        titleLabel.font = .systemFont(ofSize: 13)
+        titleLabel.textColor = .labelColor
+        titleLabel.lineBreakMode = .byTruncatingTail
+
+        let spacer = NSView()
+        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+
+        toggleSwitch.controlSize = .small
+        toggleSwitch.target = self
+        toggleSwitch.action = #selector(switchChanged)
+
+        row.addArrangedSubview(iconView)
+        row.addArrangedSubview(titleLabel)
+        row.addArrangedSubview(spacer)
+        row.addArrangedSubview(toggleSwitch)
+
+        NSLayoutConstraint.activate([
+            divider.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 30),
+            divider.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
+            divider.topAnchor.constraint(equalTo: topAnchor),
+            divider.heightAnchor.constraint(equalToConstant: 1),
+
+            row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 30),
+            row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
+            row.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
+        refreshDividerColor()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        refreshDividerColor()
+    }
+
+    private func refreshDividerColor() {
+        let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        divider.layer?.backgroundColor =
+            (isDark
+                ? NSColor.white.withAlphaComponent(0.07)
+                : NSColor.black.withAlphaComponent(0.07))
+            .cgColor
+    }
+
+    func configure(
+        title: String,
+        icon: NSImage,
+        isLiveActivityEnabled: Bool,
+        showTopDivider: Bool,
+        onToggle: @escaping (Bool) -> Void
+    ) {
+        titleLabel.stringValue = title
+        iconView.image = icon
+        toggleSwitch.state = isLiveActivityEnabled ? .on : .off
+        divider.isHidden = !showTopDivider
+        self.onToggle = onToggle
+    }
+
+    @objc private func switchChanged() {
+        onToggle?(toggleSwitch.state == .on)
+    }
 }

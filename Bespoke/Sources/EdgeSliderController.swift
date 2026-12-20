@@ -3,7 +3,7 @@ import CoreGraphics
 import Foundation
 
 /// Posts native macOS `NX_SUBTYPE_AUX_CONTROL_BUTTONS` media key events (volume / brightness)
-/// so macOS and notch HUD apps like Alcove respond natively.
+/// so macOS and third-party notch HUD utilities respond natively.
 enum MediaKeyPoster {
     static let soundUpCode = 0
     static let soundDownCode = 1

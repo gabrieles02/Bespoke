@@ -1,8 +1,8 @@
 import AppKit
 import CoreGraphics
 
-/// Pure CoreGraphics monochrome template glyphs and Swish mini-window action diagrams.
-/// Shared across the menu bar, Settings controls, and live Swish cursor tooltips.
+/// Pure CoreGraphics monochrome template glyphs and mini-window gesture action diagrams.
+/// Shared across the menu bar, Settings controls, and live floating gesture cursor tooltips.
 enum BespokeGlyphs {
     // MARK: - Bespoke App Icon Monochrome Glyph
     // Derived directly from `Bespoke-Icon.png`: three layered control panels
@@ -210,9 +210,9 @@ enum BespokeGlyphs {
         return img
     }
 
-    // MARK: - Swish Hairline Glass Action Glyphs (Shared between Floating Tooltip & Settings)
+    // MARK: - Hairline Glass Window Gesture Glyphs (Shared between Floating Tooltip & Settings)
 
-    enum SwishGlyphContext {
+    enum GestureGlyphContext {
         case tooltip
         case settingsRow
         case menuIcon
@@ -225,7 +225,7 @@ enum BespokeGlyphs {
     static let mutedNeutral = NSColor(white: 0.64, alpha: 1.0)
     static let crispGlyphWhite = NSColor(white: 0.94, alpha: 0.90)
 
-    static func isCircularAction(_ action: SwishAction) -> Bool {
+    static func isCircularAction(_ action: WindowGestureAction) -> Bool {
         switch action {
         case .closeWindow, .quitApp, .minimize, .restoreOrMinimize,
             .toggleFullscreen, .hideApp, .restoreOrHide, .center, .restoreOrCenter:
@@ -235,7 +235,7 @@ enum BespokeGlyphs {
         }
     }
 
-    static func ringAccentColor(for action: SwishAction) -> NSColor {
+    static func ringAccentColor(for action: WindowGestureAction) -> NSColor {
         switch action {
         case .closeWindow, .quitApp: mutedCoral
         case .minimize, .restoreOrMinimize: mutedAmber
@@ -246,14 +246,14 @@ enum BespokeGlyphs {
     }
 
     /// Renders a crisp Hairline Glass mini-screen action diagram.
-    static func swishActionIcon(
-        for action: SwishAction,
+    static func windowGestureIcon(
+        for action: WindowGestureAction,
         size: CGSize = CGSize(width: 28, height: 20),
-        context: SwishGlyphContext = .settingsRow,
+        context: GestureGlyphContext = .settingsRow,
         isDisabled: Bool = false
     ) -> NSImage {
         let img = NSImage(size: size, flipped: false) { rect in
-            drawSwishAction(
+            drawWindowGestureAction(
                 action, in: rect, context: context, drawStaticRing: true,
                 isDisabled: isDisabled
             )
@@ -263,13 +263,13 @@ enum BespokeGlyphs {
         return img
     }
 
-    static func drawSwishAction(
-        _ action: SwishAction,
+    static func drawWindowGestureAction(
+        _ action: WindowGestureAction,
         in rect: CGRect,
-        context: SwishGlyphContext,
+        context: GestureGlyphContext,
         drawStaticRing: Bool = true,
         customNormalizedRegion: CGRect? = nil,
-        gridSpan: SwishGridSpan? = nil,
+        gridSpan: WindowGridSpan? = nil,
         isDisabled: Bool = false
     ) {
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
@@ -573,7 +573,7 @@ enum BespokeGlyphs {
         ctx.strokePath()
     }
 
-    private static func ghostGridDimensions(for action: SwishAction) -> (cols: Int, rows: Int)? {
+    private static func ghostGridDimensions(for action: WindowGestureAction) -> (cols: Int, rows: Int)? {
         switch action {
         case .topLeft, .topRight, .bottomLeft, .bottomRight:
             return (2, 2)
@@ -610,7 +610,7 @@ enum BespokeGlyphs {
     }
 
     /// Returns normalized top-left rect `[0...1]` inside the mini screen for geometric actions.
-    private static func normalizedRegion(for action: SwishAction) -> CGRect? {
+    private static func normalizedRegion(for action: WindowGestureAction) -> CGRect? {
         switch action {
         case .maximize: return CGRect(x: 0, y: 0, width: 1, height: 1)
         case .almostMaximize: return CGRect(x: 0.11, y: 0.11, width: 0.78, height: 0.78)
@@ -641,7 +641,7 @@ enum BespokeGlyphs {
     }
 
     /// Outlined Hairline Glass multi-cell overview icons for grouped Settings rows (Quarters 2×2, Thirds 3×1, Sixths 3×2).
-    static func swishGridIcon(
+    static func windowGridIcon(
         columns: Int, rows: Int, size: CGSize = CGSize(width: 28, height: 20), isDisabled: Bool = false
     ) -> NSImage {
         let img = NSImage(size: size, flipped: false) { rect in

@@ -30,6 +30,10 @@ final class HoverActivation {
         worker.configure(enabled: false, delayMs: 100)
     }
 
+    func cancelPending() {
+        worker.cancelPending()
+    }
+
     func apply() {
         let enabled = store.hoverActivationEnabled
         let delayMs = store.hoverActivationDelayMs

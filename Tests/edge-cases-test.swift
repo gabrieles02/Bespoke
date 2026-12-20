@@ -42,10 +42,12 @@ struct EdgeCases {
         partF_hidutilMerge()
         partG_hoverDelay()
         partH_brightness()
-        partJ_swish()
+        partJ_windowGestures()
         partK_edgeSliders()
         partL_statsAndBattery()
         partM_updates()
+        partN_protectionIndicator()
+        partO_toolsAndTweaks()
     }
 
     // MARK: - A: decoder edges — everything unknown becomes Don't Remap.
@@ -200,7 +202,8 @@ struct EdgeCases {
             "spotlightKeyAction", "dictationKeyAction", "doNotDisturbKeyAction",
             "hoverActivationEnabled", "hoverActivationDelayMs",
             "externalBrightnessEnabled",
-            "glideSpeed", "swishConfig", "edgeSliderConfig", "statsConfig",
+            "glideSpeed", "windowGestureConfig", "edgeSliderConfig", "statsConfig",
+            "protectionIndicatorConfig", "toolsConfig",
             "autoCheckUpdates", "showChangelogAfterUpdate",
             "lastSeenAppVersion", "unseenFeatureSections", "unseenFeatureRows",
             "previewWindowsHapticDotShownV1",
@@ -380,10 +383,10 @@ struct EdgeCases {
             "H11 non-aux subtype is ignored")
         expect(
             BrightnessKey.parseKeyCode(BrightnessKey.f14KeyCode) == .down,
-            "H11b F14 (107) parses as brightness down (Alcove / external keyboard)")
+            "H11b F14 (107) parses as brightness down (external keyboard / remapped HID)")
         expect(
             BrightnessKey.parseKeyCode(BrightnessKey.f15KeyCode) == .up,
-            "H11c F15 (113) parses as brightness up (Alcove / external keyboard)")
+            "H11c F15 (113) parses as brightness up (external keyboard / remapped HID)")
         expect(
             BrightnessKey.parseKeyCode(145) == .down && BrightnessKey.parseKeyCode(144) == .up
                 && BrightnessKey.parseKeyCode(0) == nil,
@@ -480,38 +483,38 @@ struct EdgeCases {
         expect(DDCPackets.parseReadReply([0, 1, 2]) == nil, "H27 short reply is rejected")
     }
 
-    // MARK: - J: Swish titlebar gestures, role modifiers, live geometry, and double-tap.
+    // MARK: - J: Window titlebar & Dock gestures, role modifiers, live geometry, and double-tap.
 
-    static func partJ_swish() {
+    static func partJ_windowGestures() {
         expect(
-            SwishGestureClassifier.classify(dx: 0.02, dy: 0.01, pinchRatio: 1.0) == nil,
+            WindowGestureClassifier.classify(dx: 0.02, dy: 0.01, pinchRatio: 1.0) == nil,
             "J1 sub-threshold movement returns nil")
         expect(
-            SwishGestureClassifier.classify(dx: -0.10, dy: 0.01, pinchRatio: 1.0) == .left,
+            WindowGestureClassifier.classify(dx: -0.10, dy: 0.01, pinchRatio: 1.0) == .left,
             "J2 swipe left classifies")
         expect(
-            SwishGestureClassifier.classify(dx: 0.10, dy: 0.0, pinchRatio: 1.0) == .right,
+            WindowGestureClassifier.classify(dx: 0.10, dy: 0.0, pinchRatio: 1.0) == .right,
             "J3 swipe right classifies")
         expect(
-            SwishGestureClassifier.classify(dx: 0.0, dy: 0.10, pinchRatio: 1.0) == .up,
+            WindowGestureClassifier.classify(dx: 0.0, dy: 0.10, pinchRatio: 1.0) == .up,
             "J4 swipe up classifies")
         expect(
-            SwishGestureClassifier.classify(dx: 0.0, dy: -0.10, pinchRatio: 1.0) == .down,
+            WindowGestureClassifier.classify(dx: 0.0, dy: -0.10, pinchRatio: 1.0) == .down,
             "J5 swipe down classifies")
         expect(
-            SwishGestureClassifier.classify(dx: -0.09, dy: 0.09, pinchRatio: 1.0) == .topLeft,
+            WindowGestureClassifier.classify(dx: -0.09, dy: 0.09, pinchRatio: 1.0) == .topLeft,
             "J6 diagonal top-left classifies")
         expect(
-            SwishGestureClassifier.classify(dx: 0.09, dy: -0.09, pinchRatio: 1.0) == .bottomRight,
+            WindowGestureClassifier.classify(dx: 0.09, dy: -0.09, pinchRatio: 1.0) == .bottomRight,
             "J7 diagonal bottom-right classifies")
         expect(
-            SwishGestureClassifier.classify(dx: 0.0, dy: 0.0, pinchRatio: 0.72) == .pinchIn,
+            WindowGestureClassifier.classify(dx: 0.0, dy: 0.0, pinchRatio: 0.72) == .pinchIn,
             "J8 pinch-in classifies")
         expect(
-            SwishGestureClassifier.classify(dx: 0.0, dy: 0.0, pinchRatio: 1.32) == .pinchOut,
+            WindowGestureClassifier.classify(dx: 0.0, dy: 0.0, pinchRatio: 1.32) == .pinchOut,
             "J9 pinch-out classifies")
 
-        let cfg = SwishConfig()
+        let cfg = WindowGestureConfig()
         expect(
             cfg.resolveAction(for: .up, heldModifiers: []) == .maximize,
             "J10 plain Up swipe maximizes 100%")
@@ -532,33 +535,33 @@ struct EdgeCases {
             "J12d Secondary (Shift)+TopLeft snaps to top-left sixth")
 
         let screen = CGRect(x: 0, y: 25, width: 1600, height: 1000)
-        let almost = SwishGeometry.targetFrame(
+        let almost = WindowSnapGeometry.targetFrame(
             for: .almostMaximize, currentFrame: .zero, visibleFrame: screen)
         expect(
             almost == CGRect(x: 80, y: 75, width: 1440, height: 900),
             "J13 almostMaximize produces exact centered 90% rect")
-        let almost80 = SwishGeometry.targetFrame(
+        let almost80 = WindowSnapGeometry.targetFrame(
             for: .almostMaximize, currentFrame: .zero, visibleFrame: screen, almostMaxPercent: 80)
         expect(
             almost80 == CGRect(x: 160, y: 125, width: 1280, height: 800),
             "J13b custom almostMaxPercent produces exact centered 80% rect")
 
-        let half = SwishGeometry.targetFrame(
+        let half = WindowSnapGeometry.targetFrame(
             for: .leftHalf, currentFrame: CGRect(x: 200, y: 200, width: 600, height: 500),
             visibleFrame: screen)!
         expect(half == CGRect(x: 0, y: 25, width: 800, height: 1000), "J14 Left half is exact 50%")
-        let third = SwishGeometry.targetFrame(
+        let third = WindowSnapGeometry.targetFrame(
             for: .leftThird, currentFrame: half, visibleFrame: screen)!
         expect(abs(third.width - 533) <= 1, "J15 Left third starts at 1/3")
-        let rightThird = SwishGeometry.targetFrame(
+        let rightThird = WindowSnapGeometry.targetFrame(
             for: .rightThird, currentFrame: third, visibleFrame: screen)!
         expect(abs(rightThird.width - 533) <= 1 && rightThird.maxX == screen.maxX, "J16 Right third snaps cleanly to rightmost 1/3")
 
         let dest = CGRect(x: 1600, y: 0, width: 2560, height: 1440)
-        let adj = SwishGeometry.adjacentDisplay(
+        let adj = WindowSnapGeometry.adjacentDisplay(
             from: screen, in: [screen, dest], direction: .moveScreenRight)
         expect(adj == dest, "J17a directional adjacentDisplay finds right display")
-        let moved = SwishGeometry.frameOnOtherDisplay(
+        let moved = WindowSnapGeometry.frameOnOtherDisplay(
             currentFrame: CGRect(x: 0, y: 25, width: 800, height: 1000),
             sourceVisible: screen, destVisible: dest)
         expect(
@@ -567,38 +570,38 @@ struct EdgeCases {
 
         resetDefaults()
         let store = SettingsStore()
-        var custom = store.swishConfig
+        var custom = store.windowGestureConfig
         custom.swipeUpAlt.modifier = .option
         custom.swipeUpAlt.almostMaxPercent = 80
         custom.cancelTimeoutSeconds = 1.2
         custom.swipeDown.action = .restoreOrMinimize
         custom.thirds.modifier = .function
-        store.setSwishConfig(custom)
-        let reloadedSwish = SettingsStore().swishConfig
-        let resolvedAlt = reloadedSwish.resolveBinding(for: .up, heldModifiers: [.option])
+        store.setWindowGestureConfig(custom)
+        let reloadedWindowGestures = SettingsStore().windowGestureConfig
+        let resolvedAlt = reloadedWindowGestures.resolveBinding(for: .up, heldModifiers: [.option])
         expect(
             resolvedAlt.action == .almostMaximize
                 && resolvedAlt.almostMaxPercent == 80
-                && abs(reloadedSwish.cancelTimeoutSeconds - 1.2) < 0.001
-                && reloadedSwish.swipeDown.action == .restoreOrMinimize
-                && reloadedSwish.resolveAction(for: .left, heldModifiers: [.function]) == .leftThird,
+                && abs(reloadedWindowGestures.cancelTimeoutSeconds - 1.2) < 0.001
+                && reloadedWindowGestures.swipeDown.action == .restoreOrMinimize
+                && reloadedWindowGestures.resolveAction(for: .left, heldModifiers: [.function]) == .leftThird,
             "J18 per-action single modifiers, Almost Max %, and cancel timeout survive relaunch")
 
         // Double-tap Restore → Center workflow (Finder bottom-left → left half → double-tap → double-tap)
         let finderOrig = CGRect(x: 20, y: 580, width: 520, height: 420)
         let finderHalf = CGRect(x: 0, y: 25, width: 800, height: 1000)
-        let step1 = SwishRestoreTarget.resolve(
+        let step1 = WindowRestoreTarget.resolve(
             savedFrame: finderOrig, currentFrame: finderHalf, visibleFrame: screen)
         expect(
             step1.target == finderOrig && step1.consumedSaved,
-            "J19 1st double-tap restores exact pre-Swish frame")
-        let step2 = SwishRestoreTarget.resolve(
+            "J19 1st double-tap restores exact pre-snap frame")
+        let step2 = WindowRestoreTarget.resolve(
             savedFrame: nil, currentFrame: finderOrig, visibleFrame: screen)
         expect(
             step2.target == CGRect(x: 540, y: 315, width: 520, height: 420) && !step2.consumedSaved,
-            "J20 2nd double-tap (or no prior Swish state) centers window immediately")
+            "J20 2nd double-tap (or no prior snap state) centers window immediately")
 
-        let dt = SwishDoubleTapDetector()
+        let dt = GestureDoubleTapDetector()
         expect(
             !dt.noteTapCompleted(windowID: 42, duration: 0.09, maxMove: 0.01, minPinch: 0.98, maxPinch: 1.02, liftTimestamp: 10.0),
             "J21 first 2-finger tap arms double-tap detector")
@@ -614,9 +617,9 @@ struct EdgeCases {
 
         // Grid drag-chaining: Thirds & Sixths only (never Quarters)
         expect(
-            SwishGridStepper(initialAction: .topLeft, cx: 0.5, cy: 0.5) == nil,
+            WindowGridStepper(initialAction: .topLeft, cx: 0.5, cy: 0.5) == nil,
             "J25 Quarters do not enter grid drag-chaining")
-        var thirdStep = SwishGridStepper(initialAction: .leftThird, cx: 0.30, cy: 0.50)!
+        var thirdStep = WindowGridStepper(initialAction: .leftThird, cx: 0.30, cy: 0.50)!
         // Follow-through further left clamps cleanly at Left 1/3
         expect(
             !thirdStep.update(cx: 0.20, cy: 0.50, sensitivity: .normal)
@@ -649,7 +652,7 @@ struct EdgeCases {
             thirdStep.currentSpan.minCol == 0 && thirdStep.currentSpan.maxCol == 0,
             "J27d dragging back left cleanly resets to Left 1/3 without getting stuck")
 
-        var sixthStep = SwishGridStepper(initialAction: .topLeftSixth, cx: 0.30, cy: 0.70)!
+        var sixthStep = WindowGridStepper(initialAction: .topLeftSixth, cx: 0.30, cy: 0.70)!
         expect(
             sixthStep.update(cx: 0.36, cy: 0.70, sensitivity: .normal)
                 && sixthStep.currentSpan.minCol == 0 && sixthStep.currentSpan.maxCol == 1
@@ -663,7 +666,7 @@ struct EdgeCases {
             "J29 dragging down from Top-Left 2/6 connects 4/6 (2×2 block)")
 
         // Two-stage Double Pinch In (Close -> pause/rebound -> Quit)
-        var pinch = SwishPinchTracker()
+        var pinch = GesturePinchTracker()
         expect(
             pinch.process(dist: 0.25, startDist: 0.35, timestamp: 1.0, sensitivity: .normal) == .firstPinch,
             "J30a first inward pinch enters firstPinch")
@@ -675,7 +678,7 @@ struct EdgeCases {
             "J30c second inward pinch promotes to secondPinch (Quit)")
 
         // Clickable icon toggle disables binding without erasing action/modifier
-        var toggleCfg = SwishConfig()
+        var toggleCfg = WindowGestureConfig()
         toggleCfg.pinchIn.enabled = false
         expect(
             toggleCfg.resolveAction(for: .pinchIn, heldModifiers: []) == .none
@@ -687,12 +690,12 @@ struct EdgeCases {
             cfg.resolveAction(for: .left, heldModifiers: [.control]) == .moveSpaceLeft
                 && cfg.resolveAction(for: .right, heldModifiers: [.control]) == .moveSpaceRight,
             "J32a Ctrl+Left/Right resolves to Move between spaces")
-        var noSpaceCfg = SwishConfig()
+        var noSpaceCfg = WindowGestureConfig()
         noSpaceCfg.spaceMove.enabled = false
         expect(
             noSpaceCfg.resolveAction(for: .left, heldModifiers: [.control]) == .leftHalf,
             "J32b disabling Move between spaces falls back cleanly without erasing modifier")
-        let parsedHotKey = SwishSpaceHelper.parseSymbolicHotKey(entry: [
+        let parsedHotKey = WindowSpaceHelper.parseSymbolicHotKey(entry: [
             "enabled": 1,
             "value": ["parameters": [65535, 124, 8_650_752]],
         ])
@@ -700,39 +703,39 @@ struct EdgeCases {
             parsedHotKey?.keyCode == 124
                 && parsedHotKey?.flags.contains(.maskControl) == true,
             "J32c parses macOS AppleSymbolicHotKeys 79/81 entry")
-        let sampleSpaces: [SwishSpaceHelper.ManagedSpaceEntry] = [
+        let sampleSpaces: [WindowSpaceHelper.ManagedSpaceEntry] = [
             .init(id: 1, type: 0),
             .init(id: 2, type: 4), // fullscreen space
             .init(id: 3, type: 0),
         ]
         expect(
-            SwishSpaceHelper.hasAdjacentDesktopSpace(spaces: sampleSpaces, currentID: 1, movingRight: true)
-                && !SwishSpaceHelper.hasAdjacentDesktopSpace(spaces: sampleSpaces, currentID: 1, movingRight: false)
-                && !SwishSpaceHelper.hasAdjacentDesktopSpace(spaces: sampleSpaces, currentID: 3, movingRight: true),
+            WindowSpaceHelper.hasAdjacentDesktopSpace(spaces: sampleSpaces, currentID: 1, movingRight: true)
+                && !WindowSpaceHelper.hasAdjacentDesktopSpace(spaces: sampleSpaces, currentID: 1, movingRight: false)
+                && !WindowSpaceHelper.hasAdjacentDesktopSpace(spaces: sampleSpaces, currentID: 3, movingRight: true),
             "J32d detects adjacent desktop spaces across fullscreen spaces")
 
         // Bumped sensitivity scale + anti-false-trigger gates + strict 2×2 Quarter corner hopping
         expect(
-            abs(SwishSensitivity.normal.swipeThreshold - 0.044) < 0.001
-                && SwishSensitivity.verySnappy.swipeThreshold < SwishSensitivity.snappy.swipeThreshold
-                && SwishSensitivity.snappy.swipeThreshold < SwishSensitivity.normal.swipeThreshold,
+            abs(GestureSensitivity.normal.swipeThreshold - 0.044) < 0.001
+                && GestureSensitivity.verySnappy.swipeThreshold < GestureSensitivity.snappy.swipeThreshold
+                && GestureSensitivity.snappy.swipeThreshold < GestureSensitivity.normal.swipeThreshold,
             "J33a sensitivity bumped across the board (old Very Snappy == new Normal)")
         expect(
-            SwishGestureClassifier.isCoherentTwoFingerSwipe(
+            WindowGestureClassifier.isCoherentTwoFingerSwipe(
                 dx: 0.026, dy: 0, f0dx: 0.026, f0dy: 0, f1dx: 0.026, f1dy: 0,
                 sensitivity: .verySnappy)
-                && !SwishGestureClassifier.isCoherentTwoFingerSwipe(
+                && !WindowGestureClassifier.isCoherentTwoFingerSwipe(
                     dx: 0.026, dy: 0, f0dx: 0.052, f0dy: 0, f1dx: 0.0, f1dy: 0,
                     sensitivity: .verySnappy),
             "J33b coherent 2-finger gate accepts tiny flicks while rejecting 1-finger rolls")
         expect(
-            SwishGestureClassifier.classify(
+            WindowGestureClassifier.classify(
                 dx: 0, dy: 0, pinchRatio: 0.88, pinchDelta: -0.008, sensitivity: .verySnappy) == nil
-                && SwishGestureClassifier.classify(
+                && WindowGestureClassifier.classify(
                     dx: 0, dy: 0, pinchRatio: 0.88, pinchDelta: -0.025, sensitivity: .verySnappy) == .pinchIn,
             "J33c pinch delta floor blocks close-finger wobble while passing deliberate pinches")
 
-        var qStep = SwishQuarterStepper(initialAction: .topLeft, cx: 0.30, cy: 0.70)!
+        var qStep = WindowQuarterStepper(initialAction: .topLeft, cx: 0.30, cy: 0.70)!
         _ = qStep.update(cx: 0.22, cy: 0.78, sensitivity: .verySnappy) // clamp top-left coast
         expect(
             qStep.currentAction == .topLeft
@@ -745,9 +748,9 @@ struct EdgeCases {
             "J33d Quarter stepper hops effortlessly corner-to-corner and never produces Halves")
 
         // Smart Restore invalidation (manual 3-finger drag & cross-display safety) + Shift+Double-tap Center
-        let snappedRec = SwishSavedFrameRecord(preSnapFrame: finderOrig, snappedFrame: finderHalf)
+        let snappedRec = SavedWindowFrameRecord(preSnapFrame: finderOrig, snappedFrame: finderHalf)
         let manualDragged = CGRect(x: 340, y: 210, width: 800, height: 1000)
-        let afterManualDrag = SwishRestoreTarget.resolve(
+        let afterManualDrag = WindowRestoreTarget.resolve(
             savedRecord: snappedRec, currentFrame: manualDragged, visibleFrame: screen)
         expect(
             !afterManualDrag.didRestore && afterManualDrag.consumedSaved
@@ -755,8 +758,8 @@ struct EdgeCases {
             "J34a manual drag invalidates stale Restore and Centers cleanly")
 
         let otherDisplayOrig = CGRect(x: 1900, y: 200, width: 600, height: 500)
-        let crossDispRec = SwishSavedFrameRecord(preSnapFrame: otherDisplayOrig, snappedFrame: finderHalf)
-        let crossDispResolve = SwishRestoreTarget.resolve(
+        let crossDispRec = SavedWindowFrameRecord(preSnapFrame: otherDisplayOrig, snappedFrame: finderHalf)
+        let crossDispResolve = WindowRestoreTarget.resolve(
             savedRecord: crossDispRec, currentFrame: finderHalf, visibleFrame: screen)
         expect(
             !crossDispResolve.didRestore && crossDispResolve.target.minX < screen.maxX,
@@ -767,13 +770,13 @@ struct EdgeCases {
             "J34c Double-tap resolves cleanly to Restore / Center")
 
         expect(
-            SwishGestureClassifier.classify(dx: -0.05, dy: -0.10, pinchRatio: 1.0, sensitivity: .normal) == .bottomLeft
-                && SwishGestureClassifier.classify(dx: 0.05, dy: -0.10, pinchRatio: 1.0, sensitivity: .normal) == .bottomRight
-                && SwishGestureClassifier.classify(dx: 0.0, dy: -0.10, pinchRatio: 1.0, sensitivity: .normal) == .down,
+            WindowGestureClassifier.classify(dx: -0.05, dy: -0.10, pinchRatio: 1.0, sensitivity: .normal) == .bottomLeft
+                && WindowGestureClassifier.classify(dx: 0.05, dy: -0.10, pinchRatio: 1.0, sensitivity: .normal) == .bottomRight
+                && WindowGestureClassifier.classify(dx: 0.0, dy: -0.10, pinchRatio: 1.0, sensitivity: .normal) == .down,
             "J34d isotropic trackpad aspect ratio gives bottom Quarters room without Minimize stealing them")
 
         // Dedicated Sixths modifier (e.g. Ctrl) covers all 8 directions without falling back to Halves/Quarters/Minimize
-        var sixthsCtrl = SwishConfig()
+        var sixthsCtrl = WindowGestureConfig()
         sixthsCtrl.sixths.modifier = .control
         sixthsCtrl.thirds.modifier = .shift
         sixthsCtrl.spaceMove.modifier = .option
@@ -788,7 +791,7 @@ struct EdgeCases {
                 && sixthsCtrl.resolveAction(for: .left, heldModifiers: [.control]) == .leftTwoSixths
                 && sixthsCtrl.resolveAction(for: .right, heldModifiers: [.control]) == .rightTwoSixths,
             "J35a dedicated Sixths modifier resolves to Sixths in all 8 directions (never Halves/Quarters/Minimize)")
-        var colSixth = SwishGridStepper(initialAction: .leftTwoSixths, cx: 0.5, cy: 0.5)!
+        var colSixth = WindowGridStepper(initialAction: .leftTwoSixths, cx: 0.5, cy: 0.5)!
         expect(
             colSixth.currentSpan.cols == 3 && colSixth.currentSpan.rows == 2
                 && colSixth.currentSpan.minCol == 0 && colSixth.currentSpan.maxCol == 0
@@ -797,21 +800,158 @@ struct EdgeCases {
                 && colSixth.currentSpan.minRow == 0 && colSixth.currentSpan.maxRow == 0,
             "J35b leftTwoSixths enters 3×2 Sixths stepper and nudging up narrows cleanly to Top-Left 1/6")
         expect(
-            SwishAction.snapPickerOptions.contains(.hideApp)
-                && SwishAction.snapPickerOptions.contains(.restoreOrHide)
-                && SwishAction.windowActionPickerOptions.contains(.hideApp)
-                && SwishAction.windowActionPickerOptions.contains(.restoreOrHide)
-                && SwishAction.hideApp.title == "Hide"
-                && SwishAction.restoreOrHide.title == "Restore / Hide",
+            WindowGestureAction.snapPickerOptions.contains(.hideApp)
+                && WindowGestureAction.snapPickerOptions.contains(.restoreOrHide)
+                && WindowGestureAction.windowActionPickerOptions.contains(.hideApp)
+                && WindowGestureAction.windowActionPickerOptions.contains(.restoreOrHide)
+                && WindowGestureAction.hideApp.title == "Hide"
+                && WindowGestureAction.restoreOrHide.title == "Restore / Hide",
             "J36 Hide and Restore / Hide are available in all Windows gesture pickers")
 
-        var hideCfg = SwishConfig()
-        hideCfg.swipeDown = SwishActionBinding(action: .restoreOrHide)
-        hideCfg.pinchIn = SwishActionBinding(action: .hideApp)
+        var hideCfg = WindowGestureConfig()
+        hideCfg.swipeDown = WindowGestureBinding(action: .restoreOrHide)
+        hideCfg.pinchIn = WindowGestureBinding(action: .hideApp)
         expect(
             hideCfg.resolveAction(for: .down, heldModifiers: []) == .restoreOrHide
                 && hideCfg.resolveAction(for: .pinchIn, heldModifiers: []) == .hideApp,
             "J36b Hide and Restore / Hide resolve cleanly for swipe-down and pinch-in")
+
+        // Dock icon gestures: lifecycle + fullscreen mapping, modifiers, custom bindings, persistence, and app matching
+        expect(
+            WindowGestureAction.quitApp.dockAction == .quitApp
+                && WindowGestureAction.hideApp.dockAction == .hideApp
+                && WindowGestureAction.restoreOrHide.dockAction == .hideApp
+                && WindowGestureAction.minimize.dockAction == .minimize
+                && WindowGestureAction.restoreOrMinimize.dockAction == .minimize
+                && WindowGestureAction.closeWindow.dockAction == .closeWindow
+                && WindowGestureAction.toggleFullscreen.dockAction == .toggleFullscreen
+                && WindowGestureAction.maximize.dockAction == nil
+                && WindowGestureAction.leftHalf.dockAction == nil
+                && WindowGestureAction.moveScreenRight.dockAction == nil
+                && WindowGestureAction.moveSpaceRight.dockAction == nil,
+            "J37a WindowGestureAction.dockAction maps Quit/Hide/Minimize/Close/Full Screen (including Restore variants)")
+
+        let defaultDock = WindowGestureConfig()
+        expect(
+            defaultDock.dockGesturesEnabled == true
+                && defaultDock.resolveDockAction(for: .pinchIn, heldModifiers: []) == .closeWindow
+                && defaultDock.resolveDockAction(for: .pinchInTwice, heldModifiers: []) == .quitApp
+                && defaultDock.resolveDockAction(for: .pinchOut, heldModifiers: []) == .toggleFullscreen
+                && defaultDock.resolveDockAction(for: .down, heldModifiers: []) == .minimize
+                && defaultDock.resolveDockAction(for: .down, heldModifiers: [.control]) == .closeWindow
+                && defaultDock.resolveDockAction(for: .left, heldModifiers: []) == .none
+                && defaultDock.resolveDockAction(for: .up, heldModifiers: []) == .none
+                && defaultDock.resolveDockAction(for: .doubleTap, heldModifiers: []) == .none,
+            "J37b default Dock icon bindings resolve lifecycle & Full Screen actions and ignore geometric gestures")
+
+        var customDock = WindowGestureConfig()
+        customDock.swipeDown = WindowGestureBinding(action: .restoreOrHide)
+        customDock.doubleTap = WindowGestureBinding(action: .hideApp)
+        customDock.sixths.modifier = .control
+        customDock.swipeDownAlt = WindowGestureBinding(modifier: .control, action: .quitApp)
+        customDock.pinchIn.enabled = false
+        expect(
+            customDock.resolveDockAction(for: .down, heldModifiers: []) == .hideApp
+                && customDock.resolveDockAction(for: .doubleTap, heldModifiers: []) == .hideApp
+                && customDock.resolveDockAction(for: .down, heldModifiers: [.control]) == .quitApp
+                && customDock.resolveDockAction(for: .pinchIn, heldModifiers: []) == .none
+                && customDock.resolveDockAction(for: .pinchInTwice, heldModifiers: []) == .quitApp,
+            "J37c custom Dock bindings honor Restore/Hide, double-tap, modifiers without geometric shadowing, and disabled rows")
+
+        let legacyWindowGestureJSON = #"{"enabled":true}"#.data(using: .utf8)!
+        let decodedLegacyWindowGesture = try? JSONDecoder().decode(WindowGestureConfig.self, from: legacyWindowGestureJSON)
+        expect(
+            decodedLegacyWindowGesture?.dockGesturesEnabled == true,
+            "J37d legacy WindowGestureConfig JSON defaults dockGesturesEnabled to true")
+
+        resetDefaults()
+        let dockStore = SettingsStore()
+        var dockOff = dockStore.windowGestureConfig
+        dockOff.dockGesturesEnabled = false
+        dockStore.setWindowGestureConfig(dockOff)
+        expect(
+            SettingsStore().windowGestureConfig.dockGesturesEnabled == false,
+            "J37e dockGesturesEnabled persists across relaunch")
+
+        // Lossless migration from any prior *Config key containing window gesture JSON
+        resetDefaults()
+        UserDefaults.standard.removeObject(forKey: "legacyPriorGestureConfig")
+        var prior = WindowGestureConfig()
+        prior.swipeDown.action = .hideApp
+        prior.cancelTimeoutSeconds = 1.5
+        if let data = try? JSONEncoder().encode(prior), let json = String(data: data, encoding: .utf8) {
+            UserDefaults.standard.set(json, forKey: "legacyPriorGestureConfig")
+            let migrated = SettingsStore().windowGestureConfig
+            expect(
+                migrated.swipeDown.action == .hideApp
+                    && abs(migrated.cancelTimeoutSeconds - 1.5) < 0.001
+                    && UserDefaults.standard.string(forKey: "windowGestureConfig") != nil
+                    && UserDefaults.standard.object(forKey: "legacyPriorGestureConfig") == nil,
+                "J37g prior window gesture config migrates losslessly to windowGestureConfig")
+        } else {
+            expect(false, "J37g prior window gesture config migrates losslessly to windowGestureConfig")
+        }
+
+        let dockCandidates: [DockAppCandidate] = [
+            .init(
+                pid: 100,
+                bundleURLPath: "/Applications/WhatsApp.app",
+                resolvedBundleURLPath: "/Applications/WhatsApp.app",
+                bundleIdentifier: "net.whatsapp.WhatsApp",
+                localizedName: "\u{200E}WhatsApp",
+                isRegularApp: true
+            ),
+            .init(
+                pid: 200,
+                bundleURLPath: "/Applications/Safari.app",
+                resolvedBundleURLPath: "/System/Volumes/Preboot/Cryptexes/App/System/Applications/Safari.app",
+                bundleIdentifier: "com.apple.Safari",
+                localizedName: "Safari",
+                isRegularApp: true
+            ),
+            .init(
+                pid: 300,
+                bundleURLPath: "/Applications/HelperHost.app/Contents/Helper.app",
+                resolvedBundleURLPath: "/Applications/HelperHost.app/Contents/Helper.app",
+                bundleIdentifier: "com.example.app",
+                localizedName: "Example",
+                isRegularApp: false
+            ),
+            .init(
+                pid: 301,
+                bundleURLPath: "/Applications/Example.app",
+                resolvedBundleURLPath: "/Applications/Example.app",
+                bundleIdentifier: "com.example.app",
+                localizedName: "Example",
+                isRegularApp: true
+            ),
+        ]
+        expect(
+            DockAppMatcher.matchPID(
+                itemURLPath: "/Applications/WhatsApp.app/",
+                resolvedItemURLPath: "/Applications/WhatsApp.app",
+                itemBundleIdentifier: "net.whatsapp.WhatsApp",
+                itemTitle: "WhatsApp",
+                candidates: dockCandidates) == 100
+                && DockAppMatcher.matchPID(
+                    itemURLPath: "/System/Volumes/Preboot/Cryptexes/App/System/Applications/Safari.app",
+                    resolvedItemURLPath: "/System/Volumes/Preboot/Cryptexes/App/System/Applications/Safari.app",
+                    itemBundleIdentifier: "com.apple.Safari",
+                    itemTitle: "Safari",
+                    candidates: dockCandidates) == 200
+                && DockAppMatcher.matchPID(
+                    itemURLPath: nil,
+                    resolvedItemURLPath: nil,
+                    itemBundleIdentifier: "com.example.app",
+                    itemTitle: "Example",
+                    candidates: dockCandidates) == 301
+                && DockAppMatcher.matchPID(
+                    itemURLPath: "/Applications/NotRunning.app",
+                    resolvedItemURLPath: "/Applications/NotRunning.app",
+                    itemBundleIdentifier: "com.none.app",
+                    itemTitle: "NotRunning",
+                    candidates: dockCandidates) == nil,
+            "J37f DockAppMatcher matches by URL, Cryptex/symlink/bundleID, prefers regular apps over helpers, and returns nil if not running")
     }
 
     // MARK: - K: Trackpad Edge Sliders accidental-touch & palm rejection model.
@@ -1025,5 +1165,406 @@ struct EdgeCases {
         expect(
             !reloaded.handleAppVersionTransition(currentVersion: "1.3"),
             "M12 launching same version again does not re-trigger upgrade dots")
+        let upgradedMinor = reloaded.handleAppVersionTransition(currentVersion: "1.4")
+        expect(
+            upgradedMinor == true
+                && reloaded.unseenFeatureSectionRawValues.contains(1)
+                && reloaded.isFeatureRowNew("keyboard.capsLockDelay", inSectionRawValue: 1)
+                && reloaded.isFeatureRowNew("keyboard.preventAccidentalQuit", inSectionRawValue: 1)
+                && reloaded.unseenFeatureSectionRawValues.contains(3)
+                && reloaded.isFeatureRowNew("windows.dockGestures", inSectionRawValue: 3)
+                && reloaded.isFeatureRowNew("windows.unminimizeOnSwitch", inSectionRawValue: 3)
+                && reloaded.unseenFeatureSectionRawValues.contains(5)
+                && reloaded.isFeatureRowNew("menuBar.protectionOverride", inSectionRawValue: 5)
+                && reloaded.isFeatureRowNew("menuBar.soundInputDevices", inSectionRawValue: 5)
+                && reloaded.unseenFeatureSectionRawValues.contains(7)
+                && reloaded.isFeatureRowNew("tools.keepAwake", inSectionRawValue: 7)
+                && reloaded.isFeatureRowNew("tools.cleaningMode", inSectionRawValue: 7)
+                && reloaded.isFeatureRowNew("tools.muteMic", inSectionRawValue: 7)
+                && reloaded.isFeatureRowNew("tools.finderCutPaste", inSectionRawValue: 7)
+                && reloaded.isFeatureRowNew("tools.dmgInstaller", inSectionRawValue: 7)
+                && reloaded.isFeatureRowNew("tools.dockSpacers", inSectionRawValue: 7),
+            "M13 v1.4 upgrade marks Keyboard, Windows, Menu Bar, and Tools What's New dots")
+    }
+
+    // MARK: - N: Protection Override Live Activity & menu bar icon hiding pure-logic seams.
+
+    static func partN_protectionIndicator() {
+        expect(
+            ProtectionIndicatorLogic.normalizeIdentityKey("bundle:com.bespoke.app") == "com.bespoke.app"
+                && ProtectionIndicatorLogic.normalizeIdentityKey("path:/usr/local/bin/tool") == "/usr/local/bin/tool"
+                && ProtectionIndicatorLogic.normalizeIdentityKey("com.plain.id") == "com.plain.id",
+            "N1 identityKey normalization strips bundle:/path: prefixes cleanly")
+
+        expect(
+            ProtectionIndicatorLogic.hiddenClients(in: nil) == nil
+                && ProtectionIndicatorLogic.hiddenClients(in: [:]) == []
+                && ProtectionIndicatorLogic.hiddenClients(in: [
+                    ProtectionIndicatorLogic.hiddenClientsKey: "not-an-array"
+                ]) == nil
+                && ProtectionIndicatorLogic.hiddenClients(in: [
+                    ProtectionIndicatorLogic.hiddenClientsKey: ["a", "b"]
+                ]) == ["a", "b"],
+            "N2 hiddenClients distinguishes unreadable/malformed domains (nil) from empty ([])")
+
+        let added = ProtectionIndicatorLogic.updatedHiddenClients(["a", "b", "a"], ids: ["b", "c"], hidden: true)
+        let removed = ProtectionIndicatorLogic.updatedHiddenClients(added, ids: ["b"], hidden: false)
+        expect(
+            added == ["a", "b", "c"] && removed == ["a", "c"],
+            "N3 updatedHiddenClients deduplicates, preserves order, and removes cleanly")
+
+        let target = ProtectionIndicatorLogic.targetBundleID
+        let otherKey: [String: Any] = ["bundle": ["_0": "com.example.other"]]
+        let otherVal: [String: Any] = ["isAllowed": true, "extraField": 42]
+        let initialTracked: [Any] = [otherKey, otherVal]
+
+        let inserted = ProtectionIndicatorLogic.updatingTrackedEntries(
+            initialTracked, targetBundleID: target, allowed: false)!
+        expect(
+            inserted.count == 4
+                && ProtectionIndicatorLogic.trackedEntryIndex(in: inserted, targetBundleID: target) == 0
+                && ProtectionIndicatorLogic.isTrackedEntryDisallowed(in: inserted, targetBundleID: target),
+            "N4 updatingTrackedEntries inserts disallowed entry when missing")
+
+        let flippedOn = ProtectionIndicatorLogic.updatingTrackedEntries(
+            inserted, targetBundleID: target, allowed: true)!
+        expect(
+            flippedOn.count == 4
+                && !ProtectionIndicatorLogic.isTrackedEntryDisallowed(in: flippedOn, targetBundleID: target),
+            "N5 updatingTrackedEntries flips isAllowed in-place without duplicating")
+
+        let restoredRemoved = ProtectionIndicatorLogic.restoringTrackedEntries(
+            inserted, targetBundleID: target, savedPair: [])!
+        expect(
+            restoredRemoved.count == 2
+                && ProtectionIndicatorLogic.trackedEntryIndex(in: restoredRemoved, targetBundleID: target) == nil
+                && ProtectionIndicatorLogic.trackedEntryIndex(in: restoredRemoved, targetBundleID: "com.example.other") == 0,
+            "N6 restoringTrackedEntries removes inserted entry while preserving other apps")
+
+        var pacing = MenuBarHidingPacing()
+        expect(
+            pacing.canFlip(at: 100, pending: false, remaining: 3, failures: 0, limit: 1),
+            "N7a fresh pacing allows initial flip")
+        pacing.restarted(at: 100)
+        expect(
+            !pacing.canFlip(at: 105, pending: false, remaining: 2, failures: 0, limit: 1)
+                && pacing.replacementReady(at: 105)
+                && pacing.canFlip(at: 105, pending: false, remaining: 2, failures: 0, limit: 1),
+            "N7b replacementReady advances post-restart flip without moving restart deadline")
+        pacing.flipped(at: 105)
+        expect(
+            !pacing.canFlip(at: 110, pending: false, remaining: 2, failures: 1, limit: 1)
+                && pacing.canFlip(at: 116, pending: false, remaining: 2, failures: 1, limit: 1),
+            "N7c flip backoff gates retries during restart cooldown")
+
+        let sampleDisplayState: [String: Any] = [
+            "clients": [
+                [
+                    "client": [
+                        "identityKey": "bundle:com.bespoke.app",
+                        "displayName": "Bespoke",
+                        "bundlePath": "/Applications/Bespoke.app",
+                    ],
+                    "addedTime": 900.0,
+                ]
+            ]
+        ]
+        let sampleData = try? PropertyListSerialization.data(
+            fromPropertyList: sampleDisplayState, format: .binary, options: 0)
+        let parsedClients = ProtectionIndicatorLogic.parseDisplayInUseState(
+            sampleData, systemUptime: 1000.0, now: Date(timeIntervalSince1970: 2000.0))
+        expect(
+            parsedClients.count == 1
+                && parsedClients[0].id == "com.bespoke.app"
+                && parsedClients[0].displayName == "Bespoke"
+                && parsedClients[0].bundlePath == "/Applications/Bespoke.app"
+                && parsedClients[0].lastUsed == Date(timeIntervalSince1970: 1900.0),
+            "N8 parseDisplayInUseState extracts client identity, path, and uptime-relative lastUsed")
+
+        resetDefaults()
+        let store = SettingsStore()
+        expect(
+            !store.protectionIndicatorConfig.isActive
+                && store.protectionIndicatorConfig.liveActivityMode == .shown
+                && !store.protectionIndicatorConfig.hideMenuBarIcon
+                && !store.protectionIndicatorConfig.hideNewApps,
+            "N9 ProtectionIndicatorConfig defaults to completely off and hideNewApps off (0 idle work, opt-in trust)")
+        var cfg = store.protectionIndicatorConfig
+        cfg.liveActivityMode = .allApps
+        cfg.hideMenuBarIcon = true
+        store.setProtectionIndicatorConfig(cfg)
+        let reloadedCfg = SettingsStore().protectionIndicatorConfig
+        expect(
+            reloadedCfg.isActive
+                && reloadedCfg.liveActivityMode == .allApps
+                && reloadedCfg.hideMenuBarIcon,
+            "N10 ProtectionIndicatorConfig persists across relaunch")
+
+        let mergedClients = ProtectionIndicatorLogic.mergeTrackedClientIDs(
+            activeIDs: ["com.bespoke.app"],
+            hiddenIDs: ["com.bespoke.app"],
+            knownIDs: ["com.bespoke.app", "com.example.agent", "com.example.removed"],
+            removedIDs: ["com.example.removed"]
+        )
+        expect(
+            mergedClients == ["com.bespoke.app", "com.example.agent"],
+            "N11 mergeTrackedClientIDs keeps disabled known apps in list and excludes explicitly removed apps")
+    }
+
+    // MARK: - O: Tools & System Tweaks pure logic
+
+    static func partO_toolsAndTweaks() {
+        // O1-O4: Cleaning Mode consecutive-tap unlock state machine (5 taps default)
+        var cleaner = CleaningUnlockStateMachine(
+            unlockKeyCode: kVK_Escape,
+            requiredTaps: CleaningUnlockStateMachine.defaultRequiredTaps,
+            maxGapSeconds: 2.5)
+        expect(
+            cleaner.handleKeyDown(keyCode: kVK_Escape, isAutorepeat: false, timestamp: 1.0)
+                == .progress(count: 1, required: 5),
+            "O1a first Esc tap advances progress to 1/5")
+        expect(
+            cleaner.handleKeyDown(keyCode: kVK_Escape, isAutorepeat: true, timestamp: 1.1)
+                == .ignored && cleaner.tapCount == 1,
+            "O1b held Esc autorepeat does not advance unlock count (cloth-proof)")
+        expect(
+            cleaner.handleKeyDown(keyCode: kVK_Escape, isAutorepeat: false, timestamp: 1.4)
+                == .progress(count: 2, required: 5),
+            "O1c second Esc tap advances progress to 2/5")
+        expect(
+            cleaner.handleKeyDown(keyCode: kVK_ANSI_A, isAutorepeat: false, timestamp: 1.5)
+                == .reset && cleaner.tapCount == 0,
+            "O2 pressing any other key resets Cleaning Mode tap count immediately")
+        _ = cleaner.handleKeyDown(keyCode: kVK_Escape, isAutorepeat: false, timestamp: 2.0)
+        expect(
+            cleaner.handleKeyDown(keyCode: kVK_Escape, isAutorepeat: false, timestamp: 5.0)
+                == .progress(count: 1, required: 5),
+            "O3 gap exceeding maxGapSeconds starts a fresh tap sequence")
+        expect(
+            cleaner.handleKeyDown(keyCode: kVK_Escape, isAutorepeat: false, timestamp: 5.3)
+                == .progress(count: 2, required: 5)
+                && cleaner.handleKeyDown(keyCode: kVK_Escape, isAutorepeat: false, timestamp: 5.6)
+                    == .progress(count: 3, required: 5)
+                && cleaner.handleKeyDown(keyCode: kVK_Escape, isAutorepeat: false, timestamp: 5.9)
+                    == .progress(count: 4, required: 5)
+                && cleaner.handleKeyDown(keyCode: kVK_Escape, isAutorepeat: false, timestamp: 6.2)
+                    == .unlocked
+                && cleaner.tapCount == 0,
+            "O4 five consecutive Esc taps unlock Cleaning Mode and reset state")
+
+        // O5-O6: Prevent Accidental Quits key matcher
+        let defaultQuit = ToolsConfig.defaultQuitShortcut  // ⌘⇧Q
+        expect(
+            ToolsKeyMatcher.evaluateQuitKey(
+                enabled: true, quitShortcut: defaultQuit, keyCode: kVK_ANSI_Q,
+                flags: [.maskCommand, .maskAlphaShift], isAutorepeat: false)
+                == .blockPlainCmdQ,
+            "O5a plain ⌘Q (even with Caps Lock on) is blocked")
+        expect(
+            ToolsKeyMatcher.evaluateQuitKey(
+                enabled: true, quitShortcut: defaultQuit, keyCode: kVK_ANSI_Q,
+                flags: [.maskCommand, .maskShift], isAutorepeat: false)
+                == .triggerQuit,
+            "O5b ⌘⇧Q triggers clean app quit")
+        expect(
+            ToolsKeyMatcher.evaluateQuitKey(
+                enabled: true, quitShortcut: defaultQuit, keyCode: kVK_ANSI_Q,
+                flags: [.maskCommand, .maskShift], isAutorepeat: true)
+                == .blockPlainCmdQ,
+            "O5c autorepeat on quit shortcut does not double-quit background apps")
+        expect(
+            ToolsKeyMatcher.evaluateQuitKey(
+                enabled: false, quitShortcut: defaultQuit, keyCode: kVK_ANSI_Q,
+                flags: [.maskCommand], isAutorepeat: false)
+                == .pass,
+            "O6 disabled accidental-quit guard passes ⌘Q untouched")
+
+        // O7-O8: Finder Cut & Paste state machine
+        var cut = FinderCutState()
+        cut.arm(changeCount: 42, itemCount: 3)
+        expect(
+            cut.isPending && FinderCutState.toastText(forCount: 1) == "Cut 1 item"
+                && FinderCutState.toastText(forCount: 3) == "Cut 3 items",
+            "O7 FinderCutState arms with changeCount and formats singular/plural toast")
+        expect(
+            cut.consumeForPaste(currentChangeCount: 42) && !cut.isPending,
+            "O8a matching pasteboard changeCount transforms ⌘V into Move and clears state")
+        cut.arm(changeCount: 50, itemCount: 2)
+        expect(
+            !cut.consumeForPaste(currentChangeCount: 51) && !cut.isPending,
+            "O8b copying anything else invalidates pending cut so ⌘V stays normal paste")
+
+        // O9: Sound menu bar item classifier
+        expect(
+            SoundMenuItemMatcher.isSoundMenuBarItem(
+                ownerBundleID: "com.apple.controlcenter",
+                role: "AXMenuBarItem",
+                identifier: "com.apple.menuextra.sound",
+                description: "Sound",
+                title: nil)
+                && !SoundMenuItemMatcher.isSoundMenuBarItem(
+                    ownerBundleID: "com.apple.controlcenter",
+                    role: "AXMenuBarItem",
+                    identifier: "com.apple.menuextra.wifi",
+                    description: "Wi-Fi",
+                    title: nil)
+                && !SoundMenuItemMatcher.isSoundMenuBarItem(
+                    ownerBundleID: "com.example.thirdparty",
+                    role: "AXMenuBarItem",
+                    identifier: "sound",
+                    description: "Sound",
+                    title: nil),
+            "O9 SoundMenuItemMatcher matches Control Center Sound item and rejects Wi-Fi/third-party")
+
+        // O10: hdiutil info -plist DMG parser
+        let sampleHdiutil: [String: Any] = [
+            "images": [
+                [
+                    "image-path": "/Users/example/Downloads/SampleApp-1.2.dmg",
+                    "system-entities": [
+                        ["mount-point": "/Volumes/SampleApp"]
+                    ],
+                ],
+                [
+                    "image-path": "/Users/example/Documents/Archive.iso",
+                    "system-entities": [
+                        ["mount-point": "/Volumes/ArchiveISO"]
+                    ],
+                ],
+            ]
+        ]
+        let hdiData = try! PropertyListSerialization.data(
+            fromPropertyList: sampleHdiutil, format: .xml, options: 0)
+        let matchedDMG = DMGInspectionLogic.findBackingDMG(
+            forMountPoint: "/Volumes/SampleApp", hdiutilPlistData: hdiData)
+        expect(
+            matchedDMG?.imagePath == "/Users/example/Downloads/SampleApp-1.2.dmg"
+                && DMGInspectionLogic.findBackingDMG(
+                    forMountPoint: "/Volumes/ArchiveISO", hdiutilPlistData: hdiData) == nil
+                && DMGInspectionLogic.findBackingDMG(
+                    forMountPoint: "/Volumes/USBStick", hdiutilPlistData: hdiData) == nil,
+            "O10 DMGInspectionLogic matches mounted .dmg volumes and rejects non-DMG mounts")
+
+        // O11: Dock spacer dictionary builder
+        let regSpacer = DockSpacerLogic.tileDictionary(small: false)
+        let smallSpacer = DockSpacerLogic.tileDictionary(small: true)
+        expect(
+            (regSpacer["tile-type"] as? String) == "spacer-tile"
+                && (smallSpacer["tile-type"] as? String) == "small-spacer-tile",
+            "O11 DockSpacerLogic builds standard and small spacer tile dictionaries")
+
+        // O12: ToolsConfig defaults (0 idle work) and persistence round-trip
+        resetDefaults()
+        let freshStore = SettingsStore()
+        expect(
+            !freshStore.toolsConfig.needsKeyEventTap
+                && !freshStore.toolsConfig.needsMouseEventTap
+                && !freshStore.toolsConfig.removeCapsLockDelay
+                && !freshStore.toolsConfig.dmgInstallerEnabled
+                && !freshStore.toolsConfig.unminimizeOnAppSwitch,
+            "O12a ToolsConfig defaults to completely off (0 idle event tap / observer cost)")
+        var nextTools = freshStore.toolsConfig
+        nextTools.removeCapsLockDelay = true
+        nextTools.preventAccidentalQuit = true
+        nextTools.soundMenuShowsInputDevices = true
+        nextTools.finderCutPasteEnabled = true
+        nextTools.dmgInstallerEnabled = true
+        nextTools.keepAwakeMode = .systemOnly
+        nextTools.muteMicShortcut = KeyShortcut(carbonKeyCode: kVK_ANSI_M, carbonModifiers: cmdKey | shiftKey)
+        freshStore.setToolsConfig(nextTools)
+        let reloadedTools = SettingsStore().toolsConfig
+        expect(
+            reloadedTools == nextTools
+                && reloadedTools.needsKeyEventTap
+                && reloadedTools.needsMouseEventTap,
+            "O12b ToolsConfig persists all settings and shortcuts across relaunch")
+
+        // O13: Unified WindowGestureSteering — smooth cardinal→corner upgrade & unrestricted quarter escape
+        // Scenario 1: Initial slightly-steep down-right swipe triggers `.down`, then user nudges right -> `.bottomRight`
+        let upgradedToCorner = WindowGestureSteering.steer(
+            activeGesture: .down,
+            rawDX: 0.040,
+            rawDY: -0.075,
+            pivotDX: 0.040,
+            pivotDY: -0.005,
+            pinchRatio: 1.0,
+            pinchDelta: 0.0,
+            sensitivity: .verySnappy,
+            canResolve: { _ in true }
+        )
+        expect(
+            upgradedToCorner == .bottomRight,
+            "O13a nudging right after an accidental Down swipe glides smoothly into Bottom-Right corner (not Right Half)")
+
+        // Scenario 2: Once in `.bottomRight`, user coasts further down-right -> pivot follows with zero misfire
+        var coastPX: Float = 0.50
+        var coastPY: Float = 0.50
+        WindowGestureSteering.advancePivotForCoasting(
+            activeGesture: .bottomRight, cx: 0.58, cy: 0.42, pivotCX: &coastPX, pivotCY: &coastPY)
+        expect(
+            coastPX == 0.58 && coastPY == 0.42,
+            "O13b coasting further into Bottom-Right advances pivot cleanly with zero deadzone")
+
+        // Scenario 3: From `.bottomRight`, flicking straight right escapes to `.right` (Right Half),
+        // straight up escapes to `.up` (Maximize), and straight down escapes to `.down` (Hide/Minimize).
+        let toRightHalf = WindowGestureSteering.steer(
+            activeGesture: .bottomRight,
+            rawDX: 0.14, rawDY: -0.07,
+            pivotDX: 0.05, pivotDY: 0.0,
+            pinchRatio: 1.0, pinchDelta: 0.0,
+            sensitivity: .verySnappy,
+            canResolve: { _ in true }
+        )
+        let toMaximize = WindowGestureSteering.steer(
+            activeGesture: .bottomRight,
+            rawDX: 0.06, rawDY: 0.01,
+            pivotDX: 0.0, pivotDY: 0.08,
+            pinchRatio: 1.0, pinchDelta: 0.0,
+            sensitivity: .verySnappy,
+            canResolve: { _ in true }
+        )
+        let toHide = WindowGestureSteering.steer(
+            activeGesture: .bottomRight,
+            rawDX: 0.06, rawDY: -0.15,
+            pivotDX: 0.0, pivotDY: -0.08,
+            pinchRatio: 1.0, pinchDelta: 0.0,
+            sensitivity: .verySnappy,
+            canResolve: { _ in true }
+        )
+        expect(
+            toRightHalf == .right && toMaximize == .up && toHide == .down,
+            "O13c from Bottom-Right corner, steering straight right/up/down escapes cleanly to Right Half / Maximize / Hide")
+
+        // O14: Non-resizable window protection
+        expect(
+            WindowGestureAction.leftHalf.changesWindowSize
+                && WindowGestureAction.bottomRight.changesWindowSize
+                && WindowGestureAction.maximize.changesWindowSize
+                && WindowGestureAction.toggleFullscreen.changesWindowSize
+                && !WindowGestureAction.center.changesWindowSize
+                && !WindowGestureAction.closeWindow.changesWindowSize
+                && !WindowGestureAction.minimize.changesWindowSize
+                && !WindowGestureAction.hideApp.changesWindowSize
+                && !WindowGestureAction.moveScreenRight.changesWindowSize,
+            "O14a changesWindowSize blocks snaps/fullscreen on non-resizable windows while keeping center/move/lifecycle")
+
+        let fixedWin = CGRect(x: 100, y: 100, width: 640, height: 640)
+        let movedFixed = WindowSnapGeometry.frameOnOtherDisplay(
+            currentFrame: fixedWin,
+            sourceVisible: CGRect(x: 0, y: 25, width: 1440, height: 875),
+            destVisible: CGRect(x: 1440, y: 25, width: 2560, height: 1415),
+            preserveSize: true
+        )
+        expect(
+            movedFixed.size == fixedWin.size,
+            "O14b moving a non-resizable window to another display preserves its exact fixed size")
+
+        // O15: Modifier+F5 passthrough for RemapEngine
+        expect(
+            ToolsKeyMatcher.shouldTriggerPlainFunctionRowRemap(flags: [])
+                && ToolsKeyMatcher.shouldTriggerPlainFunctionRowRemap(flags: [.maskAlphaShift])
+                && !ToolsKeyMatcher.shouldTriggerPlainFunctionRowRemap(flags: [.maskAlternate])
+                && !ToolsKeyMatcher.shouldTriggerPlainFunctionRowRemap(flags: [.maskCommand]),
+            "O15 plain F5 triggers Function Row remap while ⌥F5 / ⌘F5 pass through to Tools shortcuts")
     }
 }

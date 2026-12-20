@@ -16,7 +16,9 @@ enum HidutilKeyMapping {
     }
 
     private static let ownedSrcsDefaultsKey = "bespokeOwnedHidutilSrcs"
+    private static let ownsCapsLockDelayKey = "bespokeOwnsCapsLockDelayOverride"
     private static let userKeyMappingKey = "UserKeyMapping"
+    private static let capsLockDelayOverrideKey = "CapsLockDelayOverride"
     private static let srcKey = "HIDKeyboardModifierMappingSrc"
     private static let dstKey = "HIDKeyboardModifierMappingDst"
 
@@ -26,12 +28,15 @@ enum HidutilKeyMapping {
             kCFAllocatorDefault)
         var pairs: [String: Pair] = [:]
         var previouslyWrittenSrcs: Set<UInt64>
+        var removeCapsLockDelay: Bool = false
+        var ownsCapsLockDelay: Bool
         var suspendCount = 0
         var dirtyWhileSuspended = false
 
         init() {
             let saved = UserDefaults.standard.array(forKey: ownedSrcsDefaultsKey) as? [NSNumber]
             self.previouslyWrittenSrcs = Set(saved?.map(\.uint64Value) ?? [])
+            self.ownsCapsLockDelay = UserDefaults.standard.bool(forKey: ownsCapsLockDelayKey)
         }
     }
 
@@ -73,6 +78,17 @@ enum HidutilKeyMapping {
         }
     }
 
+    /// Enables or disables instant Caps Lock activation (`CapsLockDelayOverride = 0` vs `-1`).
+    /// Only restores `-1` when Bespoke previously wrote `0`, preserving external user configurations.
+    static func setCapsLockDelayRemoved(_ removed: Bool, forceApply: Bool = false) {
+        table.queue.async {
+            let needsRestore = !removed && table.ownsCapsLockDelay
+            guard forceApply || table.removeCapsLockDelay != removed || needsRestore else { return }
+            table.removeCapsLockDelay = removed
+            applyCapsLockDelayLocked(services: keyboardServices())
+        }
+    }
+
     /// Re-verifies every keyboard service matches our desired mappings (e.g. after wake or reconnect).
     static func reapply() {
         table.queue.async {
@@ -97,6 +113,7 @@ enum HidutilKeyMapping {
     static func clearAllBlocking() {
         table.queue.sync {
             table.pairs.removeAll()
+            table.removeCapsLockDelay = false
             table.suspendCount = 0
             applyLocked()
         }
@@ -167,6 +184,44 @@ enum HidutilKeyMapping {
             table.previouslyWrittenSrcs = nextSrcs
             let encoded = nextSrcs.map { NSNumber(value: $0) }
             UserDefaults.standard.set(encoded, forKey: ownedSrcsDefaultsKey)
+        }
+        applyCapsLockDelayLocked(services: services)
+    }
+
+    private static func applyCapsLockDelayLocked(services: [IOHIDServiceClient]) {
+        guard !services.isEmpty else { return }
+        if table.removeCapsLockDelay {
+            var allOK = true
+            for service in services {
+                let current =
+                    (IOHIDServiceClientCopyProperty(service, capsLockDelayOverrideKey as CFString)
+                    as? NSNumber)?.intValue
+                if current != 0 {
+                    let ok = IOHIDServiceClientSetProperty(
+                        service, capsLockDelayOverrideKey as CFString, NSNumber(value: 0))
+                    if !ok { allOK = false }
+                }
+            }
+            if allOK && !table.ownsCapsLockDelay {
+                table.ownsCapsLockDelay = true
+                UserDefaults.standard.set(true, forKey: ownsCapsLockDelayKey)
+            }
+        } else if table.ownsCapsLockDelay {
+            var allOK = true
+            for service in services {
+                let current =
+                    (IOHIDServiceClientCopyProperty(service, capsLockDelayOverrideKey as CFString)
+                    as? NSNumber)?.intValue
+                if current != -1 {
+                    let ok = IOHIDServiceClientSetProperty(
+                        service, capsLockDelayOverrideKey as CFString, NSNumber(value: -1))
+                    if !ok { allOK = false }
+                }
+            }
+            if allOK {
+                table.ownsCapsLockDelay = false
+                UserDefaults.standard.removeObject(forKey: ownsCapsLockDelayKey)
+            }
         }
     }
 

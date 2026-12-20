@@ -10,9 +10,11 @@ enum EventTapAction {
 
 /// Identifies each subsystem that can attach to Bespoke's single unified `CGEventTap`.
 enum EventTapSlot: Sendable {
+    case cleaningMode
+    case tools
     case functionRow
     case brightness
-    case swish
+    case windowGestures
     case spaceSwitcher
     case edgeSlider
     case hover
@@ -64,9 +66,11 @@ final class UnifiedEventTap: @unchecked Sendable {
     private var source: CFRunLoopSource?
     private var installedMask: CGEventMask = 0
 
+    private var cleaningModeReg: Registration?
+    private var toolsReg: Registration?
     private var functionRowReg: Registration?
     private var brightnessReg: Registration?
-    private var swishReg: Registration?
+    private var windowGesturesReg: Registration?
     private var spaceSwitcherReg: Registration?
     private var edgeSliderReg: Registration?
     private var hoverReg: Registration?
@@ -188,9 +192,11 @@ final class UnifiedEventTap: @unchecked Sendable {
 
     private func assign(_ reg: Registration?, to slot: EventTapSlot) {
         switch slot {
+        case .cleaningMode: cleaningModeReg = reg
+        case .tools: toolsReg = reg
         case .functionRow: functionRowReg = reg
         case .brightness: brightnessReg = reg
-        case .swish: swishReg = reg
+        case .windowGestures: windowGesturesReg = reg
         case .spaceSwitcher: spaceSwitcherReg = reg
         case .edgeSlider: edgeSliderReg = reg
         case .hover: hoverReg = reg
@@ -199,9 +205,11 @@ final class UnifiedEventTap: @unchecked Sendable {
 
     private func desiredMaskLocked() -> CGEventMask {
         var mask: CGEventMask = 0
+        if let r = cleaningModeReg { mask |= r.mask }
+        if let r = toolsReg { mask |= r.mask }
         if let r = functionRowReg { mask |= r.mask }
         if let r = brightnessReg { mask |= r.mask }
-        if let r = swishReg { mask |= r.mask }
+        if let r = windowGesturesReg { mask |= r.mask }
         if let r = spaceSwitcherReg { mask |= r.mask }
         if let r = edgeSliderReg { mask |= r.mask }
         if let r = hoverReg { mask |= r.mask }
@@ -295,23 +303,33 @@ final class UnifiedEventTap: @unchecked Sendable {
                     _ = AccessibilityMonitor.shared.checkNow()
                 }
             }
+            cleaningModeReg?.onDisabled?()
+            toolsReg?.onDisabled?()
             functionRowReg?.onDisabled?()
             brightnessReg?.onDisabled?()
-            swishReg?.onDisabled?()
+            windowGesturesReg?.onDisabled?()
             spaceSwitcherReg?.onDisabled?()
             edgeSliderReg?.onDisabled?()
             hoverReg?.onDisabled?()
             return Unmanaged.passUnretained(event)
         }
 
+        // Cleaning Mode takes absolute priority over every other subsystem while active.
+        if let cleaning = cleaningModeReg,
+            type.rawValue < 64,
+            (cleaning.mask & (1 << type.rawValue)) != 0
+        {
+            if cleaning.handler(type, event) == .swallow { return nil }
+        }
+
         switch type.rawValue {
         case CGEventType.keyDown.rawValue,
             CGEventType.keyUp.rawValue,
             CGEventType.flagsChanged.rawValue:
-            if type == .keyDown, let swish = swishReg,
-                (swish.mask & (1 << CGEventType.keyDown.rawValue)) != 0
+            if type == .keyDown, let gestures = windowGesturesReg,
+                (gestures.mask & (1 << CGEventType.keyDown.rawValue)) != 0
             {
-                if swish.handler(type, event) == .swallow { return nil }
+                if gestures.handler(type, event) == .swallow { return nil }
             }
             if type == .keyDown, let edge = edgeSliderReg {
                 _ = edge.handler(type, event)
@@ -322,6 +340,19 @@ final class UnifiedEventTap: @unchecked Sendable {
             if type != .flagsChanged, let remap = functionRowReg {
                 if remap.handler(type, event) == .swallow { return nil }
             }
+            if type == .keyDown, let tools = toolsReg,
+                (tools.mask & (1 << CGEventType.keyDown.rawValue)) != 0
+            {
+                if tools.handler(type, event) == .swallow { return nil }
+            }
+
+        case CGEventType.leftMouseDown.rawValue,
+            CGEventType.leftMouseUp.rawValue:
+            if let tools = toolsReg,
+                (tools.mask & (1 << type.rawValue)) != 0
+            {
+                if tools.handler(type, event) == .swallow { return nil }
+            }
 
         case kNXSystemDefinedRaw:
             if let bright = brightnessReg {
@@ -329,13 +360,13 @@ final class UnifiedEventTap: @unchecked Sendable {
             }
 
         case CGEventType.scrollWheel.rawValue:
-            if let swish = swishReg {
-                if swish.handler(type, event) == .swallow { return nil }
+            if let gestures = windowGesturesReg {
+                if gestures.handler(type, event) == .swallow { return nil }
             }
 
         case kCGSEventGestureRaw, kCGSEventDockControlRaw:
-            if type.rawValue == kCGSEventGestureRaw, let swish = swishReg {
-                if swish.handler(type, event) == .swallow { return nil }
+            if type.rawValue == kCGSEventGestureRaw, let gestures = windowGesturesReg {
+                if gestures.handler(type, event) == .swallow { return nil }
             }
             if let space = spaceSwitcherReg {
                 if space.handler(type, event) == .swallow { return nil }

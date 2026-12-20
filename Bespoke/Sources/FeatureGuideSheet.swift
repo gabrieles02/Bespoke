@@ -24,6 +24,7 @@ final class FeatureGuideSheetController {
         case displayExternalBrightness
         case menuBarModes
         case statsPopover
+        case toolsOverview
     }
 
     private let section: SettingsSection
@@ -391,8 +392,8 @@ final class FeatureGuideSheetController {
         case .windows:
             return [
                 Slide(
-                    title: "Titlebar gestures",
-                    body: "Hover any window's titlebar and use two-finger swipes, pinches, or a double-tap. Assign any action you want to each gesture in the rows below.",
+                    title: "Titlebar & Dock gestures",
+                    body: "Hover any window's titlebar — or a running app's Dock icon for Quit, Hide, Minimize, Close, and Full Screen — and use two-finger swipes, pinches, or a double-tap.",
                     scene: .windowsTitlebarSwipes
                 ),
                 Slide(
@@ -425,7 +426,7 @@ final class FeatureGuideSheetController {
             return [
                 Slide(
                     title: "Menu bar styles",
-                    body: "Show Battery percentage, a small Bespoke icon, or hide it completely. Hidden turns off all background stats polling.",
+                    body: "Show Battery percentage, a small Bespoke icon, or hide it completely. On macOS 27.3+, you can also hide the Protection Override Live Activity and its fallback menu bar icon.",
                     scene: .menuBarModes
                 ),
             ]
@@ -436,6 +437,15 @@ final class FeatureGuideSheetController {
                     title: "System Stats modules",
                     body: "Choose which hardware modules appear in the menu bar popover. Disabled modules stop polling completely.",
                     scene: .statsPopover
+                ),
+            ]
+
+        case .tools:
+            return [
+                Slide(
+                    title: "Zero-idle system tools",
+                    body: "Keep your Mac awake, mute your microphone system-wide, enter black-screen Cleaning Mode (press Esc 5 times to unlock), cut & paste in Finder, or install DMG apps in one click.",
+                    scene: .toolsOverview
                 ),
             ]
         }
@@ -541,7 +551,7 @@ private final class WireframeStageView: NSView {
     private var cachedGridSize: NSSize = .zero
     private var cachedGridIsDark: Bool = true
     private var cachedSymbols: [String: NSImage] = [:]
-    private var cachedSwishIcons: [SwishAction: NSImage] = [:]
+    private var cachedWindowGestureIcons: [WindowGestureAction: NSImage] = [:]
 
     override var isFlipped: Bool { true }
 
@@ -723,6 +733,7 @@ private final class WireframeStageView: NSView {
         case .displayExternalBrightness: drawDisplayExternalBrightness(ink: ink)
         case .menuBarModes: drawMenuBarModes(ink: ink)
         case .statsPopover: drawStatsPopover(ink: ink)
+        case .toolsOverview: drawToolsOverview(ink: ink)
         }
     }
 
@@ -854,8 +865,8 @@ private final class WireframeStageView: NSView {
         ring.stroke()
     }
 
-    private func drawSwishMiniTooltip(
-        action: SwishAction,
+    private func drawGestureMiniTooltip(
+        action: WindowGestureAction,
         centeredAt pt: NSPoint,
         alpha: CGFloat,
         cancelProgress: CGFloat? = nil
@@ -870,15 +881,15 @@ private final class WireframeStageView: NSView {
             radius: 14
         )
         let icon: NSImage
-        if let cached = cachedSwishIcons[action] {
+        if let cached = cachedWindowGestureIcons[action] {
             icon = cached
         } else {
-            let rendered = BespokeGlyphs.swishActionIcon(
+            let rendered = BespokeGlyphs.windowGestureIcon(
                 for: action,
                 size: CGSize(width: 24, height: 17),
                 context: .tooltip
             )
-            cachedSwishIcons[action] = rendered
+            cachedWindowGestureIcons[action] = rendered
             icon = rendered
         }
         icon.draw(
@@ -1266,7 +1277,7 @@ private final class WireframeStageView: NSView {
 
         let winRect: NSRect
         let badge: String
-        let tooltipAction: SwishAction
+        let tooltipAction: WindowGestureAction
         var tooltipAlpha: CGFloat = 0
         var f1 = NSPoint(x: centerRect.midX - 9, y: centerRect.minY + 9)
         var f2 = NSPoint(x: centerRect.midX + 9, y: centerRect.minY + 9)
@@ -1332,7 +1343,7 @@ private final class WireframeStageView: NSView {
             x: min(screen.maxX - 30, max(screen.minX + 30, winRect.midX)),
             y: min(screen.maxY - 22, winRect.midY + 6)
         )
-        drawSwishMiniTooltip(action: tooltipAction, centeredAt: tooltipCenter, alpha: tooltipAlpha)
+        drawGestureMiniTooltip(action: tooltipAction, centeredAt: tooltipCenter, alpha: tooltipAlpha)
         drawStageCaption(badge, ink: ink)
     }
 
@@ -1351,7 +1362,7 @@ private final class WireframeStageView: NSView {
             let almostMax = inset.insetBy(dx: inset.width * 0.10, dy: inset.height * 0.10)
             let win = lerpRect(startW, almostMax, p)
             drawMiniWindow(win, ink: ink, active: true, accentHighlight: true)
-            drawSwishMiniTooltip(
+            drawGestureMiniTooltip(
                 action: .almostMaximize,
                 centeredAt: NSPoint(x: win.midX, y: win.midY + 6),
                 alpha: 0.95
@@ -1361,7 +1372,7 @@ private final class WireframeStageView: NSView {
             // Example 2: Option + Swipe -> Thirds grid
             let colW = (inset.width - 12) / 3
             let activeCol = (t < 3.0) ? 0 : 1
-            let actions: [SwishAction] = [.leftThird, .centerThird, .rightThird]
+            let actions: [WindowGestureAction] = [.leftThird, .centerThird, .rightThird]
             for col in 0..<3 {
                 let cell = NSRect(
                     x: inset.minX + CGFloat(col) * (colW + 6),
@@ -1379,7 +1390,7 @@ private final class WireframeStageView: NSView {
                 )
                 if isHit {
                     drawMiniWindow(cell.insetBy(dx: 4, dy: 4), ink: ink, active: true, accentHighlight: true)
-                    drawSwishMiniTooltip(
+                    drawGestureMiniTooltip(
                         action: actions[col],
                         centeredAt: NSPoint(x: cell.midX, y: cell.midY + 6),
                         alpha: 0.95
@@ -1394,7 +1405,7 @@ private final class WireframeStageView: NSView {
             let minW = NSRect(x: inset.midX - 34, y: inset.maxY - 32, width: 68, height: 28)
             let win = lerpRect(startW, minW, p)
             drawMiniWindow(win, ink: ink, active: true, accentHighlight: true)
-            drawSwishMiniTooltip(
+            drawGestureMiniTooltip(
                 action: .minimize,
                 centeredAt: NSPoint(x: inset.midX, y: inset.minY + 36),
                 alpha: 0.95
@@ -1420,7 +1431,7 @@ private final class WireframeStageView: NSView {
             let spread = lerp(34, 10, p)
             drawFingerDot(at: NSPoint(x: bounds.midX - spread, y: 78))
             drawFingerDot(at: NSPoint(x: bounds.midX + spread, y: 78))
-            drawSwishMiniTooltip(
+            drawGestureMiniTooltip(
                 action: .minimize,
                 centeredAt: NSPoint(x: bounds.midX, y: 46),
                 alpha: t > 0.3 && t < 1.9 ? 0.95 : 0
@@ -1433,7 +1444,7 @@ private final class WireframeStageView: NSView {
 
             drawFingerDot(at: NSPoint(x: bounds.midX - 10, y: 38), alpha: 0.85)
             drawFingerDot(at: NSPoint(x: bounds.midX + 10, y: 38), alpha: 0.85)
-            drawSwishMiniTooltip(
+            drawGestureMiniTooltip(
                 action: .maximize,
                 centeredAt: NSPoint(x: bounds.midX, y: 88),
                 alpha: p >= 0.96 ? 0.25 : 0.95,
@@ -1627,5 +1638,53 @@ private final class WireframeStageView: NSView {
 
         drawCenteredText("Battery", in: NSRect(x: batBox.minX, y: batBox.minY + 8, width: batBox.width, height: 16), size: 10, color: ink.withAlphaComponent(0.65))
         drawCenteredText("84% · 7.4W", in: NSRect(x: batBox.minX, y: batBox.midY + 2, width: batBox.width, height: 18), size: 11.5, weight: .semibold, color: .systemGreen)
+    }
+
+    // MARK: - Scene 14: Tools Overview
+
+    private func drawToolsOverview(ink: NSColor) {
+        let t = phase.truncatingRemainder(dividingBy: 4.5)
+        let activeIdx = Int(t / 1.5) % 3
+        let items: [(symbol: String, title: String, subtitle: String)] = [
+            ("cup.and.saucer.fill", "Keep Awake", "Keep display on"),
+            ("mic.slash.fill", "Mute Mic", "System-wide"),
+            ("sparkles", "Cleaning Mode", "Esc ×5 unlocks"),
+        ]
+        let cardW: CGFloat = 114
+        let cardH: CGFloat = 118
+        let gap: CGFloat = 14
+        let startX = bounds.midX - (cardW * 3 + gap * 2) * 0.5
+        let y = bounds.midY - cardH * 0.5
+
+        for (i, item) in items.enumerated() {
+            let active = (i == activeIdx)
+            let rect = NSRect(x: startX + CGFloat(i) * (cardW + gap), y: y, width: cardW, height: cardH)
+            drawPill(
+                rect,
+                fill: active ? accent.withAlphaComponent(0.18) : ink.withAlphaComponent(0.05),
+                stroke: active ? accent.withAlphaComponent(0.85) : ink.withAlphaComponent(0.14),
+                radius: 12
+            )
+            drawSymbol(
+                item.symbol,
+                in: NSRect(x: rect.midX - 18, y: rect.minY + 22, width: 36, height: 32),
+                pointSize: 22,
+                color: active ? accent : ink.withAlphaComponent(0.55)
+            )
+            drawCenteredText(
+                item.title,
+                in: NSRect(x: rect.minX + 6, y: rect.minY + 64, width: rect.width - 12, height: 18),
+                size: 11.5,
+                weight: .semibold,
+                color: ink.withAlphaComponent(active ? 0.95 : 0.72)
+            )
+            drawCenteredText(
+                item.subtitle,
+                in: NSRect(x: rect.minX + 6, y: rect.minY + 84, width: rect.width - 12, height: 16),
+                size: 10,
+                weight: .regular,
+                color: ink.withAlphaComponent(active ? 0.72 : 0.45)
+            )
+        }
     }
 }

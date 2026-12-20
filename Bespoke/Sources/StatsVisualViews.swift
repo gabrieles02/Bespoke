@@ -146,7 +146,7 @@ enum StatsInk {
         light: NSColor.black.withAlphaComponent(0.13))
 }
 
-// MARK: - Vibrant iStat-Inspired Semantic Palette (High-Chroma sRGB for Dark & Light Glass)
+// MARK: - Vibrant Semantic Palette (High-Chroma sRGB for Dark & Light Glass)
 
 enum StatsPalette {
     private static func dynamic(dark: NSColor, light: NSColor) -> NSColor {
@@ -161,22 +161,22 @@ enum StatsPalette {
         light: NSColor(srgbRed: 0.00, green: 0.40, blue: 0.90, alpha: 1.0))   // #0066E6 Vivid Azure
 
     static let coral = dynamic(
-        dark: NSColor(srgbRed: 1.00, green: 0.18, blue: 0.47, alpha: 1.0),    // #FF2E78 Hot Magenta-Pink (iStat)
+        dark: NSColor(srgbRed: 1.00, green: 0.18, blue: 0.47, alpha: 1.0),    // #FF2E78 Hot Magenta-Pink
         light: NSColor(srgbRed: 0.90, green: 0.08, blue: 0.38, alpha: 1.0))   // #E61461 Vivid Crimson-Pink
 
     static let amber = dynamic(
-        dark: NSColor(srgbRed: 1.00, green: 0.75, blue: 0.00, alpha: 1.0),    // #FFBF00 Vibrant Gold (iStat)
+        dark: NSColor(srgbRed: 1.00, green: 0.75, blue: 0.00, alpha: 1.0),    // #FFBF00 Vibrant Gold
         light: NSColor(srgbRed: 0.88, green: 0.55, blue: 0.00, alpha: 1.0))   // #E08C00 Rich Marigold
 
     static let sage = dynamic(
-        dark: NSColor(srgbRed: 0.13, green: 0.86, blue: 0.37, alpha: 1.0),    // #21DB5E Electric Emerald (iStat)
+        dark: NSColor(srgbRed: 0.13, green: 0.86, blue: 0.37, alpha: 1.0),    // #21DB5E Electric Emerald
         light: NSColor(srgbRed: 0.00, green: 0.66, blue: 0.26, alpha: 1.0))   // #00A842 Vivid Emerald
 
     static let teal = dynamic(
         dark: NSColor(srgbRed: 0.00, green: 0.78, blue: 0.92, alpha: 1.0),    // #00C7EB Electric Cyan
         light: NSColor(srgbRed: 0.00, green: 0.56, blue: 0.72, alpha: 1.0))   // #008FB8 Vivid Cyan
 
-    /// Unmistakably distinct 3-state Battery Charge History colors (iStat Menus vibrancy).
+    /// Distinct 3-state Battery Charge History colors.
     static let batteryCharging = dynamic(
         dark: NSColor(srgbRed: 0.13, green: 0.90, blue: 0.39, alpha: 1.0),    // #21E663 Electric Emerald
         light: NSColor(srgbRed: 0.00, green: 0.68, blue: 0.27, alpha: 1.0))   // #00AD45 Vivid Emerald
@@ -864,7 +864,7 @@ final class DualAreaSparklineView: NSView {
     private static let deviceRGBSpace = CGColorSpaceCreateDeviceRGB()
 }
 
-// MARK: - Dedicated iStat-Style Vertical Bar Battery Charge History Chart
+// MARK: - Dedicated Vertical Bar Battery Charge History Chart
 // High-contrast 3-state bars (Green = Charging, Steel Blue = On AC, Hot Pink = On Battery)
 // + dedicated bottom rounded power-state capsule bar with crisp ⚡ / plug icons.
 
@@ -1045,7 +1045,7 @@ final class BatteryChargeChartView: NSView {
         let innerX = wellRect.minX + padX
         let innerW = max(10, wellRect.width - padX * 2)
 
-        // Discrete crisp iStat-style vertical bar columns (~2.4pt bar + 1.4pt gap)
+        // Discrete crisp vertical bar columns (~2.4pt bar + 1.4pt gap)
         let pitch: CGFloat = 3.8
         let colCount = max(12, Int(floor((innerW + 1.4) / pitch)))
         let actualPitch = innerW / CGFloat(colCount)
@@ -1099,7 +1099,7 @@ final class BatteryChargeChartView: NSView {
             ctx.fillPath()
         }
 
-        // 2. Draw dedicated contiguous rounded power-state indicator pills BELOW the chart (iStat style!)
+        // 2. Draw dedicated contiguous rounded power-state indicator pills BELOW the chart
         var runStart: Int?
         var runState: PowerState?
 

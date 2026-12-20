@@ -77,7 +77,7 @@ private func mtFrameTrampoline(
     return 0
 }
 
-/// Shared low-overhead trackpad touch stream used by both Swish and Edge Sliders.
+/// Shared low-overhead trackpad touch stream used by both Window Gestures and Edge Sliders.
 ///
 /// Opens Multitouch device(s) *only* while at least one consumer is registered,
 /// deduplicates consecutive empty frames, and avoids per-frame handler dictionary allocations.
@@ -194,8 +194,9 @@ final class MultitouchStream: @unchecked Sendable {
             for i in 0..<safeCount {
                 let rawState = base.advanced(by: i * mtTouchStride)
                     .loadUnaligned(fromByteOffset: 20, as: Int32.self)
-                // TouchContact.State.isActive is 1...4 (.starting, .hovering, .making, .touching)
-                if rawState >= 1 && rawState <= 4 {
+                // Match `TouchContact.State.isActive` strictly (3 = makeTouch, 4 = touching)
+                // so hovering fingers near the trackpad never allocate or dispatch at 120 Hz.
+                if rawState == 3 || rawState == 4 {
                     hasActiveContact = true
                     break
                 }

@@ -1,7 +1,7 @@
 import AppKit
 
 /// Owns Bespoke's compact single menu bar status item (Battery pill / paused `||` / charging time,
-/// or minimal Bespoke icon, or hidden) and toggles the unified translucent Alcove System Stats
+/// or minimal Bespoke icon, or hidden) and toggles the unified translucent System Stats
 /// dashboard panel + left-side hover flyout sub-panel on left-click.
 /// Right-clicking the menu bar item opens Bespoke Settings directly.
 @MainActor
@@ -133,6 +133,12 @@ final class MenuBarStatsController: NSObject {
             self?.closeDashboard()
             self?.onOpenSettings()
         }
+        vc.onStartCleaningMode = { [weak self] in
+            self?.closeDashboard()
+            DispatchQueue.main.async {
+                CleaningModeController.shared.activate()
+            }
+        }
         vc.onSizeChanged = { [weak self] in
             guard let self, self.isOpen else { return }
             self.repositionDashboard(animate: false)
@@ -216,6 +222,7 @@ final class MenuBarStatsController: NSObject {
         removeDismissMonitors()
 
         // Release glass panels, view hierarchies, and cached process icons so background RSS stays minimal.
+        dashboardVC?.tearDownQuickToolObservers()
         ProcessIconCache.clear()
         flyout = nil
         dashboardPanel?.contentView = nil
@@ -411,7 +418,7 @@ final class MenuBarStatsController: NSObject {
     }
 }
 
-/// Pure CoreGraphics template-image renderer matching the compact iStat battery glyphs:
+/// Pure CoreGraphics template-image renderer for compact menu bar battery glyphs:
 /// - On battery: rounded filled pill with percentage punched out inside (`80`).
 /// - Charging paused: crisp stacked `||` pause bars above `80%`.
 /// - Actively charging: crisp stacked time-to-full (or bolt) above `80%`.

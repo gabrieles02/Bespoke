@@ -1,6 +1,6 @@
 import Foundation
 
-/// Persists function-row assignments, hover, brightness, Swish, edge sliders, stats, and space-switch speed.
+/// Persists function-row assignments, hover, brightness, window gestures, edge sliders, stats, and space-switch speed.
 @MainActor
 final class SettingsStore {
     private let defaults = UserDefaults.standard
@@ -11,22 +11,37 @@ final class SettingsStore {
     private static let hoverDelayKey = "hoverActivationDelayMs"
     private static let brightnessEnabledKey = "externalBrightnessEnabled"
     private static let glideSpeedKey = "glideSpeed"
-    private static let swishConfigKey = "swishConfig"
+    private static let windowGestureConfigKey = "windowGestureConfig"
     private static let edgeSliderConfigKey = "edgeSliderConfig"
     private static let statsConfigKey = "statsConfig"
+    private static let protectionIndicatorConfigKey = "protectionIndicatorConfig"
+    private static let toolsConfigKey = "toolsConfig"
     private static let autoCheckUpdatesKey = "autoCheckUpdates"
     private static let lastSeenAppVersionKey = "lastSeenAppVersion"
     private static let unseenFeatureSectionsKey = "unseenFeatureSections"
     private static let unseenFeatureRowsKey = "unseenFeatureRows"
 
     /// Maps each release version to `(sectionRawValue, rowFeatureID)` entries added in that release.
-    /// Raw values mirror `SettingsSection` (`0: general, 1: keyboard, 2: trackpad, 3: windows, 4: display, 5: menuBar, 6: stats`).
-    /// On every version upgrade, `(0, "general.changelog")` is also marked automatically.
+    /// Raw values mirror `SettingsSection` (`0: general, 1: keyboard, 2: trackpad, 3: windows, 4: display, 5: menuBar, 6: stats, 7: tools`).
     static let newFeatureItemsByVersion: [String: [(section: Int, rowID: String)]] = [
         "1.2": [(6, "stats.onlineNetworkTools")],
         "1.3": [
             (3, "windows.swipeDown"),
             (6, "stats.network"),
+        ],
+        "1.4": [
+            (1, "keyboard.capsLockDelay"),
+            (1, "keyboard.preventAccidentalQuit"),
+            (3, "windows.dockGestures"),
+            (3, "windows.unminimizeOnSwitch"),
+            (5, "menuBar.protectionOverride"),
+            (5, "menuBar.soundInputDevices"),
+            (7, "tools.keepAwake"),
+            (7, "tools.cleaningMode"),
+            (7, "tools.muteMic"),
+            (7, "tools.finderCutPaste"),
+            (7, "tools.dmgInstaller"),
+            (7, "tools.dockSpacers"),
         ],
     ]
 
@@ -38,12 +53,16 @@ final class SettingsStore {
     var onExternalBrightnessChange: (() -> Void)?
     /// Fired when space-switch glide speed changes.
     var onGlideChange: (() -> Void)?
-    /// Fired when Swish window-management config changes.
-    var onSwishChange: (() -> Void)?
+    /// Fired when window-gesture config changes.
+    var onWindowGestureChange: (() -> Void)?
     /// Fired when trackpad edge-slider config changes.
     var onEdgeSliderChange: (() -> Void)?
     /// Fired when menu-bar / system-stats config changes.
     var onStatsChange: (() -> Void)?
+    /// Fired when Protection Override indicator hiding config changes.
+    var onProtectionIndicatorChange: (() -> Void)?
+    /// Fired when Tools & system tweaks config changes.
+    var onToolsChange: (() -> Void)?
 
     private(set) var spotlight: FunctionRowAssignment = .none {
         didSet { persist(spotlight, key: Self.spotlightKey); onChange?(.spotlight) }
@@ -62,9 +81,11 @@ final class SettingsStore {
     var hoverActivationDelay: HoverDelay { HoverDelay.nearest(hoverActivationDelayMs) }
     private(set) var externalBrightnessEnabled = true
     private(set) var glideSpeed = GlideSpeed.default
-    private(set) var swishConfig = SwishConfig()
+    private(set) var windowGestureConfig = WindowGestureConfig()
     private(set) var edgeSliderConfig = EdgeSliderConfig()
     private(set) var statsConfig = StatsConfig()
+    private(set) var protectionIndicatorConfig = ProtectionIndicatorConfig()
+    private(set) var toolsConfig = ToolsConfig()
     private(set) var autoCheckUpdates = true
     private(set) var unseenFeatureSectionRawValues: Set<Int> = []
     private(set) var unseenFeatureRowIDsBySection: [Int: Set<String>] = [:]
@@ -91,10 +112,14 @@ final class SettingsStore {
         } else {
             glideSpeed = GlideSpeed.from(rawValue: defaults.integer(forKey: Self.glideSpeedKey))
         }
-        swishConfig = Self.loadCodable(Self.swishConfigKey, default: SwishConfig(), from: defaults)
+        windowGestureConfig = Self.loadWindowGestureConfig(from: defaults)
         edgeSliderConfig = Self.loadCodable(
             Self.edgeSliderConfigKey, default: EdgeSliderConfig(), from: defaults)
         statsConfig = Self.loadCodable(Self.statsConfigKey, default: StatsConfig(), from: defaults)
+        protectionIndicatorConfig = Self.loadCodable(
+            Self.protectionIndicatorConfigKey, default: ProtectionIndicatorConfig(), from: defaults)
+        toolsConfig = Self.loadCodable(
+            Self.toolsConfigKey, default: ToolsConfig(), from: defaults)
         if defaults.object(forKey: Self.autoCheckUpdatesKey) == nil {
             autoCheckUpdates = true
         } else {
@@ -166,11 +191,11 @@ final class SettingsStore {
         defaults.set(encoded, forKey: Self.unseenFeatureRowsKey)
     }
 
-    func setSwishConfig(_ config: SwishConfig) {
-        guard swishConfig != config else { return }
-        swishConfig = config
-        persistCodable(config, key: Self.swishConfigKey)
-        onSwishChange?()
+    func setWindowGestureConfig(_ config: WindowGestureConfig) {
+        guard windowGestureConfig != config else { return }
+        windowGestureConfig = config
+        persistCodable(config, key: Self.windowGestureConfigKey)
+        onWindowGestureChange?()
     }
 
     func setEdgeSliderConfig(_ config: EdgeSliderConfig) {
@@ -185,6 +210,20 @@ final class SettingsStore {
         statsConfig = config
         persistCodable(config, key: Self.statsConfigKey)
         onStatsChange?()
+    }
+
+    func setProtectionIndicatorConfig(_ config: ProtectionIndicatorConfig) {
+        guard protectionIndicatorConfig != config else { return }
+        protectionIndicatorConfig = config
+        persistCodable(config, key: Self.protectionIndicatorConfigKey)
+        onProtectionIndicatorChange?()
+    }
+
+    func setToolsConfig(_ config: ToolsConfig) {
+        guard toolsConfig != config else { return }
+        toolsConfig = config
+        persistCodable(config, key: Self.toolsConfigKey)
+        onToolsChange?()
     }
 
     func setGlideSpeed(_ speed: GlideSpeed) {
@@ -260,6 +299,36 @@ final class SettingsStore {
             let json = String(data: data, encoding: .utf8)
         else { return }
         defaults.set(json, forKey: key)
+    }
+
+    private static func loadWindowGestureConfig(from defaults: UserDefaults) -> WindowGestureConfig {
+        if let json = defaults.string(forKey: Self.windowGestureConfigKey),
+            let data = json.data(using: .utf8),
+            let parsed = try? JSONDecoder().decode(WindowGestureConfig.self, from: data)
+        {
+            return parsed
+        }
+        // Lossless one-time migration from any prior window-gesture config key in UserDefaults.
+        let knownConfigKeys: Set<String> = [
+            Self.windowGestureConfigKey,
+            Self.edgeSliderConfigKey,
+            Self.statsConfigKey,
+            Self.protectionIndicatorConfigKey,
+            Self.toolsConfigKey,
+        ]
+        for (key, value) in defaults.dictionaryRepresentation()
+        where key.hasSuffix("Config") && !knownConfigKeys.contains(key) {
+            guard let json = value as? String,
+                json.contains("\"swipeUp\""),
+                json.contains("\"pinchIn\""),
+                let data = json.data(using: .utf8),
+                let parsed = try? JSONDecoder().decode(WindowGestureConfig.self, from: data)
+            else { continue }
+            defaults.set(json, forKey: Self.windowGestureConfigKey)
+            defaults.removeObject(forKey: key)
+            return parsed
+        }
+        return WindowGestureConfig()
     }
 
     private static func loadCodable<T: Decodable>(

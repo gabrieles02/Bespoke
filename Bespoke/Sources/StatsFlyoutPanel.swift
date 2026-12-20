@@ -1,6 +1,6 @@
 import AppKit
 
-/// Matching translucent Alcove glass hover flyout sub-panel (same `.hudWindow` frosted glass
+/// Matching translucent glass hover flyout sub-panel (same `.hudWindow` frosted glass
 /// & `SettingsCard` tokens as Bespoke Settings) opening beside the main Stats dashboard.
 @MainActor
 final class StatsFlyoutPanel {

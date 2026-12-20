@@ -3,19 +3,19 @@ import CoreGraphics
 import QuartzCore
 
 @_silgen_name("CGSMainConnectionID")
-private func swishCGSMainConnectionID() -> UInt32
+private func gestureCGSMainConnectionID() -> UInt32
 
 @_silgen_name("CGSSetConnectionProperty")
 @discardableResult
-private func swishCGSSetConnectionProperty(
+private func gestureCGSSetConnectionProperty(
     _ cid: UInt32, _ targetCID: UInt32, _ key: CFString, _ value: CFTypeRef
 ) -> CGError
 
 /// Hairline Glass floating visual tooltip that replaces the cursor directly during
-/// active Swish titlebar gestures, with a GPU-driven `CAShapeLayer` cancel-timeout ring.
+/// active titlebar and Dock gestures, with a GPU-driven `CAShapeLayer` cancel-timeout ring.
 @MainActor
-final class SwishTooltip {
-    static let shared = SwishTooltip()
+final class WindowGestureTooltip {
+    static let shared = WindowGestureTooltip()
 
     private let panel: NSPanel
     private let canvas: TooltipCanvasView
@@ -70,11 +70,11 @@ final class SwishTooltip {
     /// Displays or updates the Hairline Glass tooltip centered directly on the live cursor,
     /// replacing the pointer while fingers are actively gesturing.
     func show(
-        action: SwishAction,
+        action: WindowGestureAction,
         hideCursor: Bool,
         cancelDuration: Double = 0,
         normalizedRegion: CGRect? = nil,
-        gridSpan: SwishGridSpan? = nil
+        gridSpan: WindowGridSpan? = nil
     ) {
         clearFlashState()
 
@@ -106,7 +106,7 @@ final class SwishTooltip {
     /// Crisp confirmation flash for instant gestures (e.g. 2-finger double-tap Restore / Center).
     /// Keeps the real cursor visible and dismisses immediately if the user moves the pointer,
     /// eliminating any invisible-cursor delay or teleportation on fast movements.
-    func flash(action: SwishAction, normalizedRegion: CGRect? = nil) {
+    func flash(action: WindowGestureAction, normalizedRegion: CGRect? = nil) {
         clearFlashState()
         setCursorHidden(false)
         isFlashing = true
@@ -172,8 +172,8 @@ final class SwishTooltip {
         guard hide != cursorHidden else { return }
         if hide {
             if !bgCursorConfigured {
-                let cid = swishCGSMainConnectionID()
-                _ = swishCGSSetConnectionProperty(
+                let cid = gestureCGSMainConnectionID()
+                _ = gestureCGSSetConnectionProperty(
                     cid, cid, "SetsCursorInBackground" as CFString, kCFBooleanTrue)
                 bgCursorConfigured = true
             }
@@ -204,10 +204,10 @@ final class SwishTooltip {
 }
 
 private final class TooltipCanvasView: NSView {
-    private var action: SwishAction = .none
+    private var action: WindowGestureAction = .none
     private var usesAnimatedRing = false
     private var customNormalizedRegion: CGRect?
-    private var gridSpan: SwishGridSpan?
+    private var gridSpan: WindowGridSpan?
     private let ringLayer = CAShapeLayer()
 
     override init(frame frameRect: NSRect) {
@@ -225,10 +225,10 @@ private final class TooltipCanvasView: NSView {
     override var isOpaque: Bool { false }
 
     func configure(
-        action: SwishAction,
+        action: WindowGestureAction,
         cancelDuration: Double,
         normalizedRegion: CGRect?,
-        gridSpan: SwishGridSpan?
+        gridSpan: WindowGridSpan?
     ) {
         self.action = action
         self.customNormalizedRegion = normalizedRegion
@@ -271,7 +271,7 @@ private final class TooltipCanvasView: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        BespokeGlyphs.drawSwishAction(
+        BespokeGlyphs.drawWindowGestureAction(
             action,
             in: bounds.insetBy(dx: 2, dy: 2),
             context: .tooltip,
@@ -282,7 +282,7 @@ private final class TooltipCanvasView: NSView {
     }
 
     /// Clockwise perimeter starting at 12 o'clock (in AppKit unflipped coordinates: top = maxY).
-    private static func perimeterPath(for action: SwishAction, in rect: CGRect) -> CGPath {
+    private static func perimeterPath(for action: WindowGestureAction, in rect: CGRect) -> CGPath {
         if BespokeGlyphs.isCircularAction(action) {
             let d = min(rect.width, rect.height) * 0.86
             let r = d * 0.5

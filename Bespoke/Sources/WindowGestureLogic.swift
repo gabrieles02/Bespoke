@@ -1,8 +1,8 @@
 import CoreGraphics
 import Foundation
 
-/// Two-finger titlebar gestures supported by Bespoke's Swish engine.
-enum SwishGesture: String, CaseIterable, Codable, Hashable, Sendable, Identifiable {
+/// Two-finger titlebar & Dock gestures supported by Bespoke's window gesture engine.
+enum WindowGesture: String, CaseIterable, Codable, Hashable, Sendable, Identifiable {
     case left
     case right
     case up
@@ -20,14 +20,14 @@ enum SwishGesture: String, CaseIterable, Codable, Hashable, Sendable, Identifiab
 }
 
 /// Single-key (or empty) customizable modifier bitmask for a titlebar gesture binding.
-struct SwishModifierMask: OptionSet, Codable, Hashable, Sendable {
+struct GestureModifierMask: OptionSet, Codable, Hashable, Sendable {
     let rawValue: UInt8
 
-    static let control = SwishModifierMask(rawValue: 1 << 0)
-    static let option = SwishModifierMask(rawValue: 1 << 1)
-    static let shift = SwishModifierMask(rawValue: 1 << 2)
-    static let command = SwishModifierMask(rawValue: 1 << 3)
-    static let function = SwishModifierMask(rawValue: 1 << 4)
+    static let control = GestureModifierMask(rawValue: 1 << 0)
+    static let option = GestureModifierMask(rawValue: 1 << 1)
+    static let shift = GestureModifierMask(rawValue: 1 << 2)
+    static let command = GestureModifierMask(rawValue: 1 << 3)
+    static let function = GestureModifierMask(rawValue: 1 << 4)
 
     var shortTitle: String {
         if isEmpty { return "" }
@@ -40,7 +40,7 @@ struct SwishModifierMask: OptionSet, Codable, Hashable, Sendable {
         return parts.joined()
     }
 
-    var singleKey: SwishModifierMask {
+    var singleKey: GestureModifierMask {
         if contains(.control) { return .control }
         if contains(.option) { return .option }
         if contains(.shift) { return .shift }
@@ -49,8 +49,8 @@ struct SwishModifierMask: OptionSet, Codable, Hashable, Sendable {
         return []
     }
 
-    static func from(cgFlags: CGEventFlags) -> SwishModifierMask {
-        var mask: SwishModifierMask = []
+    static func from(cgFlags: CGEventFlags) -> GestureModifierMask {
+        var mask: GestureModifierMask = []
         if cgFlags.contains(.maskControl) { mask.insert(.control) }
         if cgFlags.contains(.maskAlternate) { mask.insert(.option) }
         if cgFlags.contains(.maskShift) { mask.insert(.shift) }
@@ -61,7 +61,7 @@ struct SwishModifierMask: OptionSet, Codable, Hashable, Sendable {
 }
 
 /// Touch sensitivity presets controlling gesture trigger distance.
-enum SwishSensitivity: Int, CaseIterable, Codable, Sendable {
+enum GestureSensitivity: Int, CaseIterable, Codable, Sendable {
     case relaxed = 0
     case normal = 1
     case snappy = 2
@@ -135,8 +135,8 @@ enum SwishSensitivity: Int, CaseIterable, Codable, Sendable {
     }
 }
 
-/// Window actions executable by a Swish titlebar gesture.
-enum SwishAction: String, CaseIterable, Codable, Hashable, Sendable, Identifiable {
+/// Window actions executable by a Bespoke titlebar or Dock gesture.
+enum WindowGestureAction: String, CaseIterable, Codable, Hashable, Sendable, Identifiable {
     case none
     case maximize
     case almostMaximize
@@ -224,6 +224,24 @@ enum SwishAction: String, CaseIterable, Codable, Hashable, Sendable, Identifiabl
         return title
     }
 
+    /// Returns `true` for actions that alter the window's dimensions (blocked on fixed-size /
+    /// non-resizable windows like Bespoke Settings, About panels, and compact dialogs).
+    var changesWindowSize: Bool {
+        switch self {
+        case .maximize, .almostMaximize,
+            .leftHalf, .rightHalf, .topHalf, .bottomHalf,
+            .topLeft, .topRight, .bottomLeft, .bottomRight,
+            .leftThird, .centerThird, .rightThird,
+            .topLeftSixth, .topCenterSixth, .topRightSixth,
+            .bottomLeftSixth, .bottomCenterSixth, .bottomRightSixth,
+            .leftTwoSixths, .rightTwoSixths,
+            .toggleFullscreen:
+            true
+        default:
+            false
+        }
+    }
+
     var isLiveGeometric: Bool {
         switch self {
         case .maximize, .almostMaximize,
@@ -277,8 +295,21 @@ enum SwishAction: String, CaseIterable, Codable, Hashable, Sendable, Identifiabl
         }
     }
 
+    /// Maps a titlebar gesture action to its equivalent action when performed on a Dock app icon,
+    /// or `nil` for window-geometry / display / space actions that target a single window frame.
+    var dockAction: WindowGestureAction? {
+        switch self {
+        case .closeWindow: .closeWindow
+        case .quitApp: .quitApp
+        case .minimize, .restoreOrMinimize: .minimize
+        case .hideApp, .restoreOrHide: .hideApp
+        case .toggleFullscreen: .toggleFullscreen
+        default: nil
+        }
+    }
+
     /// Picker options (enable/disable is handled by clicking the row's tooltip icon).
-    static let snapPickerOptions: [SwishAction] = [
+    static let snapPickerOptions: [WindowGestureAction] = [
         .maximize,
         .almostMaximize,
         .leftHalf,
@@ -298,7 +329,7 @@ enum SwishAction: String, CaseIterable, Codable, Hashable, Sendable, Identifiabl
         .toggleFullscreen,
     ]
 
-    static let windowActionPickerOptions: [SwishAction] = [
+    static let windowActionPickerOptions: [WindowGestureAction] = [
         .closeWindow,
         .quitApp,
         .minimize,
@@ -313,7 +344,7 @@ enum SwishAction: String, CaseIterable, Codable, Hashable, Sendable, Identifiabl
 }
 
 /// Connected grid cell range for Thirds (`3×1`) and Sixths (`3×2`) drag-chaining.
-struct SwishGridSpan: Equatable, Sendable {
+struct WindowGridSpan: Equatable, Sendable {
     var cols: Int
     var rows: Int
     var minCol: Int
@@ -347,19 +378,19 @@ struct SwishGridSpan: Equatable, Sendable {
     }
 
     /// Initial single-cell span for a Thirds or Sixths action (`nil` for Quarters/Halves/etc.).
-    static func initial(for action: SwishAction) -> SwishGridSpan? {
+    static func initial(for action: WindowGestureAction) -> WindowGridSpan? {
         switch action {
-        case .leftThird: return SwishGridSpan(cols: 3, rows: 1, minCol: 0, maxCol: 0, minRow: 0, maxRow: 0)
-        case .centerThird: return SwishGridSpan(cols: 3, rows: 1, minCol: 1, maxCol: 1, minRow: 0, maxRow: 0)
-        case .rightThird: return SwishGridSpan(cols: 3, rows: 1, minCol: 2, maxCol: 2, minRow: 0, maxRow: 0)
-        case .topLeftSixth: return SwishGridSpan(cols: 3, rows: 2, minCol: 0, maxCol: 0, minRow: 0, maxRow: 0)
-        case .topCenterSixth: return SwishGridSpan(cols: 3, rows: 2, minCol: 1, maxCol: 1, minRow: 0, maxRow: 0)
-        case .topRightSixth: return SwishGridSpan(cols: 3, rows: 2, minCol: 2, maxCol: 2, minRow: 0, maxRow: 0)
-        case .bottomLeftSixth: return SwishGridSpan(cols: 3, rows: 2, minCol: 0, maxCol: 0, minRow: 1, maxRow: 1)
-        case .bottomCenterSixth: return SwishGridSpan(cols: 3, rows: 2, minCol: 1, maxCol: 1, minRow: 1, maxRow: 1)
-        case .bottomRightSixth: return SwishGridSpan(cols: 3, rows: 2, minCol: 2, maxCol: 2, minRow: 1, maxRow: 1)
-        case .leftTwoSixths: return SwishGridSpan(cols: 3, rows: 2, minCol: 0, maxCol: 0, minRow: 0, maxRow: 1)
-        case .rightTwoSixths: return SwishGridSpan(cols: 3, rows: 2, minCol: 2, maxCol: 2, minRow: 0, maxRow: 1)
+        case .leftThird: return WindowGridSpan(cols: 3, rows: 1, minCol: 0, maxCol: 0, minRow: 0, maxRow: 0)
+        case .centerThird: return WindowGridSpan(cols: 3, rows: 1, minCol: 1, maxCol: 1, minRow: 0, maxRow: 0)
+        case .rightThird: return WindowGridSpan(cols: 3, rows: 1, minCol: 2, maxCol: 2, minRow: 0, maxRow: 0)
+        case .topLeftSixth: return WindowGridSpan(cols: 3, rows: 2, minCol: 0, maxCol: 0, minRow: 0, maxRow: 0)
+        case .topCenterSixth: return WindowGridSpan(cols: 3, rows: 2, minCol: 1, maxCol: 1, minRow: 0, maxRow: 0)
+        case .topRightSixth: return WindowGridSpan(cols: 3, rows: 2, minCol: 2, maxCol: 2, minRow: 0, maxRow: 0)
+        case .bottomLeftSixth: return WindowGridSpan(cols: 3, rows: 2, minCol: 0, maxCol: 0, minRow: 1, maxRow: 1)
+        case .bottomCenterSixth: return WindowGridSpan(cols: 3, rows: 2, minCol: 1, maxCol: 1, minRow: 1, maxRow: 1)
+        case .bottomRightSixth: return WindowGridSpan(cols: 3, rows: 2, minCol: 2, maxCol: 2, minRow: 1, maxRow: 1)
+        case .leftTwoSixths: return WindowGridSpan(cols: 3, rows: 2, minCol: 0, maxCol: 0, minRow: 0, maxRow: 1)
+        case .rightTwoSixths: return WindowGridSpan(cols: 3, rows: 2, minCol: 2, maxCol: 2, minRow: 0, maxRow: 1)
         default: return nil
         }
     }
@@ -382,15 +413,15 @@ struct SwishGridSpan: Equatable, Sendable {
 ///
 /// Each transition re-anchors `originX`/`originY` to the finger position, and boundary stops clamp
 /// excess follow-through so reversing direction responds immediately and never gets stuck.
-struct SwishGridStepper: Equatable, Sendable {
-    let action: SwishAction
+struct WindowGridStepper: Equatable, Sendable {
+    let action: WindowGestureAction
     let rows: Int
     private(set) var xIndex: Int
     private(set) var yIndex: Int
     private var originX: Float
     private var originY: Float
 
-    var currentSpan: SwishGridSpan {
+    var currentSpan: WindowGridSpan {
         let (minC, maxC): (Int, Int) = switch xIndex {
         case 0: (0, 0)
         case 1: (0, 1)
@@ -407,11 +438,11 @@ struct SwishGridStepper: Equatable, Sendable {
             default: (1, 1)
             }
         }
-        return SwishGridSpan(cols: 3, rows: rows, minCol: minC, maxCol: maxC, minRow: minR, maxRow: maxR)
+        return WindowGridSpan(cols: 3, rows: rows, minCol: minC, maxCol: maxC, minRow: minR, maxRow: maxR)
     }
 
-    init?(initialAction: SwishAction, cx: Float, cy: Float) {
-        guard let initial = SwishGridSpan.initial(for: initialAction) else { return nil }
+    init?(initialAction: WindowGestureAction, cx: Float, cy: Float) {
+        guard let initial = WindowGridSpan.initial(for: initialAction) else { return nil }
         self.action = initialAction
         self.rows = initial.rows
         self.xIndex = initial.minCol * 2 // 0 -> 0 (Left 1/3), 1 -> 2 (Center 1/3), 2 -> 4 (Right 1/3)
@@ -428,7 +459,7 @@ struct SwishGridStepper: Equatable, Sendable {
 
     /// Processes a new normalized 2-finger midpoint `(cx, cy)` and returns `true` if `currentSpan` changed.
     @discardableResult
-    mutating func update(cx: Float, cy: Float, sensitivity: SwishSensitivity) -> Bool {
+    mutating func update(cx: Float, cy: Float, sensitivity: GestureSensitivity) -> Bool {
         let oldX = xIndex
         let oldY = yIndex
         let stepX = sensitivity.gridStepX
@@ -468,13 +499,13 @@ struct SwishGridStepper: Equatable, Sendable {
 /// Relative-step 2×2 corner hopper strictly for Quarters (Top-Left, Top-Right, Bottom-Left, Bottom-Right).
 /// Enables tiny corner-to-corner flicks without ever converting a Quarter into a Half or dragging
 /// back across the original gesture start point.
-struct SwishQuarterStepper: Equatable, Sendable {
+struct WindowQuarterStepper: Equatable, Sendable {
     private(set) var col: Int // 0 = left, 1 = right
     private(set) var row: Int // 0 = top, 1 = bottom
     private var originX: Float
     private var originY: Float
 
-    var currentAction: SwishAction {
+    var currentAction: WindowGestureAction {
         switch (col, row) {
         case (0, 0): .topLeft
         case (1, 0): .topRight
@@ -483,7 +514,7 @@ struct SwishQuarterStepper: Equatable, Sendable {
         }
     }
 
-    init?(initialAction: SwishAction, cx: Float, cy: Float) {
+    init?(initialAction: WindowGestureAction, cx: Float, cy: Float) {
         switch initialAction {
         case .topLeft: col = 0; row = 0
         case .topRight: col = 1; row = 0
@@ -496,7 +527,7 @@ struct SwishQuarterStepper: Equatable, Sendable {
     }
 
     @discardableResult
-    mutating func update(cx: Float, cy: Float, sensitivity: SwishSensitivity) -> Bool {
+    mutating func update(cx: Float, cy: Float, sensitivity: GestureSensitivity) -> Bool {
         let oldCol = col
         let oldRow = row
         let stepX = sensitivity.gridStepX
@@ -541,7 +572,7 @@ struct SwishQuarterStepper: Equatable, Sendable {
 
 /// Detects two-stage Pinch In ("pinch in → pause / open slightly → pinch in more")
 /// for dual actions such as Close → Quit without lifting fingers.
-struct SwishPinchTracker: Equatable, Sendable {
+struct GesturePinchTracker: Equatable, Sendable {
     enum Stage: Equatable, Sendable {
         case idle
         case firstPinch
@@ -568,7 +599,7 @@ struct SwishPinchTracker: Equatable, Sendable {
         dist: Float,
         startDist: Float,
         timestamp: Double,
-        sensitivity: SwishSensitivity
+        sensitivity: GestureSensitivity
     ) -> Stage {
         let ratio = dist / max(0.01, startDist)
 
@@ -618,16 +649,16 @@ struct SwishPinchTracker: Equatable, Sendable {
 }
 
 /// Per-row gesture binding: enabled flag, optional single modifier key, target action, and per-row Almost Max %.
-struct SwishActionBinding: Equatable, Codable, Sendable {
+struct WindowGestureBinding: Equatable, Codable, Sendable {
     var enabled: Bool = true
-    var modifier: SwishModifierMask = []
-    var action: SwishAction = .none
+    var modifier: GestureModifierMask = []
+    var action: WindowGestureAction = .none
     var almostMaxPercent: Int = 90
 
     init(
         enabled: Bool = true,
-        modifier: SwishModifierMask = [],
-        action: SwishAction = .none,
+        modifier: GestureModifierMask = [],
+        action: WindowGestureAction = .none,
         almostMaxPercent: Int = 90
     ) {
         self.enabled = enabled && action != .none
@@ -638,21 +669,21 @@ struct SwishActionBinding: Equatable, Codable, Sendable {
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        let decodedAction = try c.decodeIfPresent(SwishAction.self, forKey: .action) ?? .none
+        let decodedAction = try c.decodeIfPresent(WindowGestureAction.self, forKey: .action) ?? .none
         let decodedEnabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? (decodedAction != .none)
         enabled = decodedEnabled && decodedAction != .none
-        modifier = (try c.decodeIfPresent(SwishModifierMask.self, forKey: .modifier) ?? []).singleKey
+        modifier = (try c.decodeIfPresent(GestureModifierMask.self, forKey: .modifier) ?? []).singleKey
         action = decodedAction
         almostMaxPercent = max(60, min(95, try c.decodeIfPresent(Int.self, forKey: .almostMaxPercent) ?? 90))
     }
 }
 
 /// Per-group multi-direction binding (Quarters, Thirds, Sixths, Move between displays).
-struct SwishGroupBinding: Equatable, Codable, Sendable {
+struct WindowGestureGroupBinding: Equatable, Codable, Sendable {
     var enabled: Bool = true
-    var modifier: SwishModifierMask = []
+    var modifier: GestureModifierMask = []
 
-    init(enabled: Bool = true, modifier: SwishModifierMask = []) {
+    init(enabled: Bool = true, modifier: GestureModifierMask = []) {
         self.enabled = enabled
         self.modifier = modifier.singleKey
     }
@@ -660,22 +691,23 @@ struct SwishGroupBinding: Equatable, Codable, Sendable {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
-        modifier = (try c.decodeIfPresent(SwishModifierMask.self, forKey: .modifier) ?? []).singleKey
+        modifier = (try c.decodeIfPresent(GestureModifierMask.self, forKey: .modifier) ?? []).singleKey
     }
 }
 
-struct SwishResolvedAction: Equatable, Sendable {
-    var action: SwishAction
+struct ResolvedWindowGesture: Equatable, Sendable {
+    var action: WindowGestureAction
     var almostMaxPercent: Int
 
-    static let none = SwishResolvedAction(action: .none, almostMaxPercent: 90)
+    static let none = ResolvedWindowGesture(action: .none, almostMaxPercent: 90)
 }
 
-/// Swish window-management configuration with independent single-key modifiers per action/group,
+/// Window-management gesture configuration with independent single-key modifiers per action/group,
 /// clickable enable/disable per binding, two-stage double pinch-in, and per-action Almost Max %.
-struct SwishConfig: Equatable, Codable, Sendable {
+struct WindowGestureConfig: Equatable, Codable, Sendable {
     var enabled: Bool = true
-    var sensitivity: SwishSensitivity = .verySnappy
+    var dockGesturesEnabled: Bool = true
+    var sensitivity: GestureSensitivity = .verySnappy
     var cancelTimeoutSeconds: Double = 1.0
     var showTooltips: Bool = true
     var hideCursor: Bool = true
@@ -684,30 +716,31 @@ struct SwishConfig: Equatable, Codable, Sendable {
     var moveCursorWithScreen: Bool = true
 
     // Snapping bindings
-    var doubleTap = SwishActionBinding(modifier: [], action: .restoreOrCenter)
-    var swipeUp = SwishActionBinding(modifier: [], action: .maximize)
-    var swipeUpAlt = SwishActionBinding(modifier: .shift, action: .almostMaximize, almostMaxPercent: 90)
-    var swipeLeft = SwishActionBinding(modifier: [], action: .leftHalf)
-    var swipeRight = SwishActionBinding(modifier: [], action: .rightHalf)
-    var swipeDown = SwishActionBinding(modifier: [], action: .minimize)
-    var quarters = SwishGroupBinding(enabled: true, modifier: [])
-    var thirds = SwishGroupBinding(enabled: true, modifier: .shift)
-    var sixths = SwishGroupBinding(enabled: true, modifier: .shift)
+    var doubleTap = WindowGestureBinding(modifier: [], action: .restoreOrCenter)
+    var swipeUp = WindowGestureBinding(modifier: [], action: .maximize)
+    var swipeUpAlt = WindowGestureBinding(modifier: .shift, action: .almostMaximize, almostMaxPercent: 90)
+    var swipeLeft = WindowGestureBinding(modifier: [], action: .leftHalf)
+    var swipeRight = WindowGestureBinding(modifier: [], action: .rightHalf)
+    var swipeDown = WindowGestureBinding(modifier: [], action: .minimize)
+    var quarters = WindowGestureGroupBinding(enabled: true, modifier: [])
+    var thirds = WindowGestureGroupBinding(enabled: true, modifier: .shift)
+    var sixths = WindowGestureGroupBinding(enabled: true, modifier: .shift)
 
     // Window & display action bindings
-    var pinchIn = SwishActionBinding(modifier: [], action: .closeWindow)
-    var pinchInTwice = SwishActionBinding(modifier: [], action: .quitApp)
-    var pinchOut = SwishActionBinding(modifier: [], action: .toggleFullscreen)
-    var swipeDownAlt = SwishActionBinding(modifier: .control, action: .closeWindow)
-    var screenMove = SwishGroupBinding(enabled: true, modifier: .command)
-    var spaceMove = SwishGroupBinding(enabled: true, modifier: .control)
+    var pinchIn = WindowGestureBinding(modifier: [], action: .closeWindow)
+    var pinchInTwice = WindowGestureBinding(modifier: [], action: .quitApp)
+    var pinchOut = WindowGestureBinding(modifier: [], action: .toggleFullscreen)
+    var swipeDownAlt = WindowGestureBinding(modifier: .control, action: .closeWindow)
+    var screenMove = WindowGestureGroupBinding(enabled: true, modifier: .command)
+    var spaceMove = WindowGestureGroupBinding(enabled: true, modifier: .control)
 
     init() {}
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
-        sensitivity = try c.decodeIfPresent(SwishSensitivity.self, forKey: .sensitivity) ?? .verySnappy
+        dockGesturesEnabled = try c.decodeIfPresent(Bool.self, forKey: .dockGesturesEnabled) ?? true
+        sensitivity = try c.decodeIfPresent(GestureSensitivity.self, forKey: .sensitivity) ?? .verySnappy
         cancelTimeoutSeconds = try c.decodeIfPresent(Double.self, forKey: .cancelTimeoutSeconds) ?? 1.0
         showTooltips = try c.decodeIfPresent(Bool.self, forKey: .showTooltips) ?? true
         hideCursor = try c.decodeIfPresent(Bool.self, forKey: .hideCursor) ?? true
@@ -715,123 +748,120 @@ struct SwishConfig: Equatable, Codable, Sendable {
         hapticsEnabled = try c.decodeIfPresent(Bool.self, forKey: .hapticsEnabled) ?? true
         moveCursorWithScreen = try c.decodeIfPresent(Bool.self, forKey: .moveCursorWithScreen) ?? true
 
-        doubleTap = try c.decodeIfPresent(SwishActionBinding.self, forKey: .doubleTap)
-            ?? SwishActionBinding(modifier: [], action: .restoreOrCenter)
-        swipeUp = try c.decodeIfPresent(SwishActionBinding.self, forKey: .swipeUp)
-            ?? SwishActionBinding(modifier: [], action: .maximize)
-        swipeUpAlt = try c.decodeIfPresent(SwishActionBinding.self, forKey: .swipeUpAlt)
-            ?? SwishActionBinding(modifier: .shift, action: .almostMaximize, almostMaxPercent: 90)
-        swipeLeft = try c.decodeIfPresent(SwishActionBinding.self, forKey: .swipeLeft)
-            ?? SwishActionBinding(modifier: [], action: .leftHalf)
-        swipeRight = try c.decodeIfPresent(SwishActionBinding.self, forKey: .swipeRight)
-            ?? SwishActionBinding(modifier: [], action: .rightHalf)
-        swipeDown = try c.decodeIfPresent(SwishActionBinding.self, forKey: .swipeDown)
-            ?? SwishActionBinding(modifier: [], action: .minimize)
-        quarters = try c.decodeIfPresent(SwishGroupBinding.self, forKey: .quarters)
-            ?? SwishGroupBinding(enabled: true, modifier: [])
-        thirds = try c.decodeIfPresent(SwishGroupBinding.self, forKey: .thirds)
-            ?? SwishGroupBinding(enabled: true, modifier: .shift)
-        sixths = try c.decodeIfPresent(SwishGroupBinding.self, forKey: .sixths)
-            ?? SwishGroupBinding(enabled: true, modifier: .shift)
+        doubleTap = try c.decodeIfPresent(WindowGestureBinding.self, forKey: .doubleTap)
+            ?? WindowGestureBinding(modifier: [], action: .restoreOrCenter)
+        swipeUp = try c.decodeIfPresent(WindowGestureBinding.self, forKey: .swipeUp)
+            ?? WindowGestureBinding(modifier: [], action: .maximize)
+        swipeUpAlt = try c.decodeIfPresent(WindowGestureBinding.self, forKey: .swipeUpAlt)
+            ?? WindowGestureBinding(modifier: .shift, action: .almostMaximize, almostMaxPercent: 90)
+        swipeLeft = try c.decodeIfPresent(WindowGestureBinding.self, forKey: .swipeLeft)
+            ?? WindowGestureBinding(modifier: [], action: .leftHalf)
+        swipeRight = try c.decodeIfPresent(WindowGestureBinding.self, forKey: .swipeRight)
+            ?? WindowGestureBinding(modifier: [], action: .rightHalf)
+        swipeDown = try c.decodeIfPresent(WindowGestureBinding.self, forKey: .swipeDown)
+            ?? WindowGestureBinding(modifier: [], action: .minimize)
+        quarters = try c.decodeIfPresent(WindowGestureGroupBinding.self, forKey: .quarters)
+            ?? WindowGestureGroupBinding(enabled: true, modifier: [])
+        thirds = try c.decodeIfPresent(WindowGestureGroupBinding.self, forKey: .thirds)
+            ?? WindowGestureGroupBinding(enabled: true, modifier: .shift)
+        sixths = try c.decodeIfPresent(WindowGestureGroupBinding.self, forKey: .sixths)
+            ?? WindowGestureGroupBinding(enabled: true, modifier: .shift)
 
-        pinchIn = try c.decodeIfPresent(SwishActionBinding.self, forKey: .pinchIn)
-            ?? SwishActionBinding(modifier: [], action: .closeWindow)
-        pinchInTwice = try c.decodeIfPresent(SwishActionBinding.self, forKey: .pinchInTwice)
-            ?? SwishActionBinding(modifier: [], action: .quitApp)
-        pinchOut = try c.decodeIfPresent(SwishActionBinding.self, forKey: .pinchOut)
-            ?? SwishActionBinding(modifier: [], action: .toggleFullscreen)
-        swipeDownAlt = try c.decodeIfPresent(SwishActionBinding.self, forKey: .swipeDownAlt)
-            ?? SwishActionBinding(modifier: .control, action: .closeWindow)
-        screenMove = try c.decodeIfPresent(SwishGroupBinding.self, forKey: .screenMove)
-            ?? SwishGroupBinding(enabled: true, modifier: .command)
-        spaceMove = try c.decodeIfPresent(SwishGroupBinding.self, forKey: .spaceMove)
-            ?? SwishGroupBinding(enabled: true, modifier: .control)
+        pinchIn = try c.decodeIfPresent(WindowGestureBinding.self, forKey: .pinchIn)
+            ?? WindowGestureBinding(modifier: [], action: .closeWindow)
+        pinchInTwice = try c.decodeIfPresent(WindowGestureBinding.self, forKey: .pinchInTwice)
+            ?? WindowGestureBinding(modifier: [], action: .quitApp)
+        pinchOut = try c.decodeIfPresent(WindowGestureBinding.self, forKey: .pinchOut)
+            ?? WindowGestureBinding(modifier: [], action: .toggleFullscreen)
+        swipeDownAlt = try c.decodeIfPresent(WindowGestureBinding.self, forKey: .swipeDownAlt)
+            ?? WindowGestureBinding(modifier: .control, action: .closeWindow)
+        screenMove = try c.decodeIfPresent(WindowGestureGroupBinding.self, forKey: .screenMove)
+            ?? WindowGestureGroupBinding(enabled: true, modifier: .command)
+        spaceMove = try c.decodeIfPresent(WindowGestureGroupBinding.self, forKey: .spaceMove)
+            ?? WindowGestureGroupBinding(enabled: true, modifier: .control)
     }
 
-    func resolveBinding(
-        for gesture: SwishGesture,
-        heldModifiers: SwishModifierMask
-    ) -> SwishResolvedAction {
-        var candidates: [SwishActionBinding] = []
+    private func bindingCandidates(for gesture: WindowGesture) -> [WindowGestureBinding] {
+        var candidates: [WindowGestureBinding] = []
         switch gesture {
         case .doubleTap:
             candidates = [doubleTap]
         case .up:
             if screenMove.enabled {
-                candidates.append(SwishActionBinding(modifier: screenMove.modifier, action: .moveScreenUp))
+                candidates.append(WindowGestureBinding(modifier: screenMove.modifier, action: .moveScreenUp))
             }
             candidates.append(swipeUpAlt)
             if sixths.enabled {
-                candidates.append(SwishActionBinding(modifier: sixths.modifier, action: .topCenterSixth))
+                candidates.append(WindowGestureBinding(modifier: sixths.modifier, action: .topCenterSixth))
             }
             candidates.append(swipeUp)
         case .down:
             if screenMove.enabled {
-                candidates.append(SwishActionBinding(modifier: screenMove.modifier, action: .moveScreenDown))
+                candidates.append(WindowGestureBinding(modifier: screenMove.modifier, action: .moveScreenDown))
             }
             if thirds.enabled {
-                candidates.append(SwishActionBinding(modifier: thirds.modifier, action: .centerThird))
+                candidates.append(WindowGestureBinding(modifier: thirds.modifier, action: .centerThird))
             }
             if sixths.enabled {
-                candidates.append(SwishActionBinding(modifier: sixths.modifier, action: .bottomCenterSixth))
+                candidates.append(WindowGestureBinding(modifier: sixths.modifier, action: .bottomCenterSixth))
             }
             candidates.append(swipeDownAlt)
             candidates.append(swipeDown)
         case .left:
             if screenMove.enabled {
-                candidates.append(SwishActionBinding(modifier: screenMove.modifier, action: .moveScreenLeft))
+                candidates.append(WindowGestureBinding(modifier: screenMove.modifier, action: .moveScreenLeft))
             }
             if spaceMove.enabled {
-                candidates.append(SwishActionBinding(modifier: spaceMove.modifier, action: .moveSpaceLeft))
+                candidates.append(WindowGestureBinding(modifier: spaceMove.modifier, action: .moveSpaceLeft))
             }
             if thirds.enabled {
-                candidates.append(SwishActionBinding(modifier: thirds.modifier, action: .leftThird))
+                candidates.append(WindowGestureBinding(modifier: thirds.modifier, action: .leftThird))
             }
             if sixths.enabled {
-                candidates.append(SwishActionBinding(modifier: sixths.modifier, action: .leftTwoSixths))
+                candidates.append(WindowGestureBinding(modifier: sixths.modifier, action: .leftTwoSixths))
             }
             candidates.append(swipeLeft)
         case .right:
             if screenMove.enabled {
-                candidates.append(SwishActionBinding(modifier: screenMove.modifier, action: .moveScreenRight))
+                candidates.append(WindowGestureBinding(modifier: screenMove.modifier, action: .moveScreenRight))
             }
             if spaceMove.enabled {
-                candidates.append(SwishActionBinding(modifier: spaceMove.modifier, action: .moveSpaceRight))
+                candidates.append(WindowGestureBinding(modifier: spaceMove.modifier, action: .moveSpaceRight))
             }
             if thirds.enabled {
-                candidates.append(SwishActionBinding(modifier: thirds.modifier, action: .rightThird))
+                candidates.append(WindowGestureBinding(modifier: thirds.modifier, action: .rightThird))
             }
             if sixths.enabled {
-                candidates.append(SwishActionBinding(modifier: sixths.modifier, action: .rightTwoSixths))
+                candidates.append(WindowGestureBinding(modifier: sixths.modifier, action: .rightTwoSixths))
             }
             candidates.append(swipeRight)
         case .topLeft:
             if sixths.enabled {
-                candidates.append(SwishActionBinding(modifier: sixths.modifier, action: .topLeftSixth))
+                candidates.append(WindowGestureBinding(modifier: sixths.modifier, action: .topLeftSixth))
             }
             if quarters.enabled {
-                candidates.append(SwishActionBinding(modifier: quarters.modifier, action: .topLeft))
+                candidates.append(WindowGestureBinding(modifier: quarters.modifier, action: .topLeft))
             }
         case .topRight:
             if sixths.enabled {
-                candidates.append(SwishActionBinding(modifier: sixths.modifier, action: .topRightSixth))
+                candidates.append(WindowGestureBinding(modifier: sixths.modifier, action: .topRightSixth))
             }
             if quarters.enabled {
-                candidates.append(SwishActionBinding(modifier: quarters.modifier, action: .topRight))
+                candidates.append(WindowGestureBinding(modifier: quarters.modifier, action: .topRight))
             }
         case .bottomLeft:
             if sixths.enabled {
-                candidates.append(SwishActionBinding(modifier: sixths.modifier, action: .bottomLeftSixth))
+                candidates.append(WindowGestureBinding(modifier: sixths.modifier, action: .bottomLeftSixth))
             }
             if quarters.enabled {
-                candidates.append(SwishActionBinding(modifier: quarters.modifier, action: .bottomLeft))
+                candidates.append(WindowGestureBinding(modifier: quarters.modifier, action: .bottomLeft))
             }
         case .bottomRight:
             if sixths.enabled {
-                candidates.append(SwishActionBinding(modifier: sixths.modifier, action: .bottomRightSixth))
+                candidates.append(WindowGestureBinding(modifier: sixths.modifier, action: .bottomRightSixth))
             }
             if quarters.enabled {
-                candidates.append(SwishActionBinding(modifier: quarters.modifier, action: .bottomRight))
+                candidates.append(WindowGestureBinding(modifier: quarters.modifier, action: .bottomRight))
             }
         case .pinchIn:
             candidates = [pinchIn]
@@ -840,34 +870,136 @@ struct SwishConfig: Equatable, Codable, Sendable {
         case .pinchOut:
             candidates = [pinchOut]
         }
+        return candidates
+    }
+
+    func resolveBinding(
+        for gesture: WindowGesture,
+        heldModifiers: GestureModifierMask
+    ) -> ResolvedWindowGesture {
+        let candidates = bindingCandidates(for: gesture)
 
         // Pass 1: exact single-modifier match.
         for b in candidates where b.enabled && b.action != .none && !b.modifier.isEmpty {
             if heldModifiers.contains(b.modifier) {
-                return SwishResolvedAction(action: b.action, almostMaxPercent: b.almostMaxPercent)
+                return ResolvedWindowGesture(action: b.action, almostMaxPercent: b.almostMaxPercent)
             }
         }
         // Pass 2: unmodified binding.
         for b in candidates where b.enabled && b.action != .none && b.modifier.isEmpty {
-            return SwishResolvedAction(action: b.action, almostMaxPercent: b.almostMaxPercent)
+            return ResolvedWindowGesture(action: b.action, almostMaxPercent: b.almostMaxPercent)
         }
         return .none
     }
 
-    func resolveAction(for gesture: SwishGesture, heldModifiers: SwishModifierMask) -> SwishAction {
+    /// Resolves a gesture performed over a running app's Dock icon using the user's configured
+    /// bindings and modifiers, restricted to Dock-compatible actions (Quit, Hide, Minimize, Close, Full Screen).
+    func resolveDockBinding(
+        for gesture: WindowGesture,
+        heldModifiers: GestureModifierMask
+    ) -> ResolvedWindowGesture {
+        let candidates = bindingCandidates(for: gesture).compactMap { binding -> WindowGestureBinding? in
+            guard binding.enabled, let mapped = binding.action.dockAction else { return nil }
+            var adjusted = binding
+            adjusted.action = mapped
+            return adjusted
+        }
+
+        // Pass 1: exact single-modifier match.
+        for b in candidates where !b.modifier.isEmpty {
+            if heldModifiers.contains(b.modifier) {
+                return ResolvedWindowGesture(action: b.action, almostMaxPercent: b.almostMaxPercent)
+            }
+        }
+        // Pass 2: unmodified binding.
+        for b in candidates where b.modifier.isEmpty {
+            return ResolvedWindowGesture(action: b.action, almostMaxPercent: b.almostMaxPercent)
+        }
+        return .none
+    }
+
+    func resolveAction(for gesture: WindowGesture, heldModifiers: GestureModifierMask) -> WindowGestureAction {
         resolveBinding(for: gesture, heldModifiers: heldModifiers).action
+    }
+
+    func resolveDockAction(for gesture: WindowGesture, heldModifiers: GestureModifierMask) -> WindowGestureAction {
+        resolveDockBinding(for: gesture, heldModifiers: heldModifiers).action
     }
 }
 
-/// Pure geometry math for Swish window placements (in CG top-left screen coordinates).
-enum SwishGeometry {
+/// Snapshot of a running application used for pure, testable Dock-icon matching.
+struct DockAppCandidate: Equatable, Sendable {
+    var pid: pid_t
+    var bundleURLPath: String?
+    var resolvedBundleURLPath: String?
+    var bundleIdentifier: String?
+    var localizedName: String?
+    var isRegularApp: Bool
+}
+
+/// Pure matcher mapping an `AXApplicationDockItem`'s URL / bundle ID / title to a running app PID.
+enum DockAppMatcher {
+    private static func normalizedPath(_ raw: String?) -> String? {
+        guard var s = raw, !s.isEmpty else { return nil }
+        while s.count > 1 && s.hasSuffix("/") { s.removeLast() }
+        return s
+    }
+
+    private static func preferredMatch(
+        in candidates: [DockAppCandidate],
+        where predicate: (DockAppCandidate) -> Bool
+    ) -> pid_t? {
+        var fallback: pid_t?
+        for c in candidates where predicate(c) {
+            if c.isRegularApp { return c.pid }
+            if fallback == nil { fallback = c.pid }
+        }
+        return fallback
+    }
+
+    static func matchPID(
+        itemURLPath: String?,
+        resolvedItemURLPath: String?,
+        itemBundleIdentifier: String?,
+        itemTitle: String?,
+        candidates: [DockAppCandidate]
+    ) -> pid_t? {
+        if let targetPath = normalizedPath(itemURLPath),
+            let pid = preferredMatch(in: candidates, where: { normalizedPath($0.bundleURLPath) == targetPath })
+        {
+            return pid
+        }
+        if let resolvedPath = normalizedPath(resolvedItemURLPath),
+            let pid = preferredMatch(in: candidates, where: {
+                normalizedPath($0.resolvedBundleURLPath) == resolvedPath
+                    || normalizedPath($0.bundleURLPath) == resolvedPath
+            })
+        {
+            return pid
+        }
+        if let bid = itemBundleIdentifier, !bid.isEmpty,
+            let pid = preferredMatch(in: candidates, where: { $0.bundleIdentifier == bid })
+        {
+            return pid
+        }
+        if let title = itemTitle, !title.isEmpty,
+            let pid = preferredMatch(in: candidates, where: { $0.localizedName == title })
+        {
+            return pid
+        }
+        return nil
+    }
+}
+
+/// Pure geometry math for window snap placements (in CG top-left screen coordinates).
+enum WindowSnapGeometry {
     static func targetFrame(
-        for action: SwishAction,
+        for action: WindowGestureAction,
         currentFrame: CGRect,
         visibleFrame: CGRect,
         almostMaxPercent: Int = 90
     ) -> CGRect? {
-        if let span = SwishGridSpan.initial(for: action) {
+        if let span = WindowGridSpan.initial(for: action) {
             return span.frame(in: visibleFrame)
         }
 
@@ -922,12 +1054,22 @@ enum SwishGeometry {
     }
 
     static func frameOnOtherDisplay(
-        currentFrame: CGRect, sourceVisible: CGRect, destVisible: CGRect
+        currentFrame: CGRect,
+        sourceVisible: CGRect,
+        destVisible: CGRect,
+        preserveSize: Bool = false
     ) -> CGRect {
-        let scaleX = destVisible.width / max(1, sourceVisible.width)
-        let scaleY = destVisible.height / max(1, sourceVisible.height)
-        let newW = min(destVisible.width, (currentFrame.width * scaleX).rounded())
-        let newH = min(destVisible.height, (currentFrame.height * scaleY).rounded())
+        let newW: CGFloat
+        let newH: CGFloat
+        if preserveSize {
+            newW = min(destVisible.width, currentFrame.width)
+            newH = min(destVisible.height, currentFrame.height)
+        } else {
+            let scaleX = destVisible.width / max(1, sourceVisible.width)
+            let scaleY = destVisible.height / max(1, sourceVisible.height)
+            newW = min(destVisible.width, (currentFrame.width * scaleX).rounded())
+            newH = min(destVisible.height, (currentFrame.height * scaleY).rounded())
+        }
         let relX = (currentFrame.minX - sourceVisible.minX) / max(1, sourceVisible.width)
         let relY = (currentFrame.minY - sourceVisible.minY) / max(1, sourceVisible.height)
         var newX = (destVisible.minX + relX * destVisible.width).rounded()
@@ -940,7 +1082,7 @@ enum SwishGeometry {
     static func adjacentDisplay(
         from source: CGRect,
         in screens: [CGRect],
-        direction: SwishAction
+        direction: WindowGestureAction
     ) -> CGRect? {
         let others = screens.filter { $0 != source }
         guard !others.isEmpty else { return nil }
@@ -972,8 +1114,8 @@ enum SwishGeometry {
     }
 }
 
-/// Pure classifier mapping normalized 2-finger deltas (`dx`, `dy`, `pinchRatio`) to a `SwishGesture`.
-enum SwishGestureClassifier {
+/// Pure classifier mapping normalized 2-finger deltas (`dx`, `dy`, `pinchRatio`) to a `WindowGesture`.
+enum WindowGestureClassifier {
     /// Checks that both fingers moved coherently in the swipe direction (rejects 1-finger rolls,
     /// uneven double-tap landings, and opposing pinch drift at high sensitivity).
     static func isCoherentTwoFingerSwipe(
@@ -983,7 +1125,7 @@ enum SwishGestureClassifier {
         f0dy: Float,
         f1dx: Float,
         f1dy: Float,
-        sensitivity: SwishSensitivity
+        sensitivity: GestureSensitivity
     ) -> Bool {
         let dist = hypot(dx, dy)
         guard dist >= sensitivity.swipeThreshold else { return false }
@@ -1006,8 +1148,8 @@ enum SwishGestureClassifier {
         dy: Float,
         pinchRatio: Float,
         pinchDelta: Float? = nil,
-        sensitivity: SwishSensitivity = .normal
-    ) -> SwishGesture? {
+        sensitivity: GestureSensitivity = .normal
+    ) -> WindowGesture? {
         let deltaOK = pinchDelta.map { abs($0) >= sensitivity.minPinchDelta } ?? true
         if deltaOK && pinchRatio > 0 && pinchRatio <= sensitivity.pinchInThreshold {
             return .pinchIn
@@ -1020,30 +1162,147 @@ enum SwishGestureClassifier {
         guard dist >= sensitivity.swipeThreshold else { return nil }
         let deg = atan2(py, dx) * 180 / .pi
         switch deg {
-        case -22..<22: return .right
-        case 22..<74: return .topRight
-        case 74..<106: return .up
-        case 106..<158: return .topLeft
-        case -74 ..< -22: return .bottomRight
-        case -106 ..< -74: return .down
-        case -158 ..< -106: return .bottomLeft
+        case -18..<18: return .right
+        case 18..<73: return .topRight
+        case 73..<107: return .up
+        case 107..<162: return .topLeft
+        case -73 ..< -18: return .bottomRight
+        case -107 ..< -73: return .down
+        case -162 ..< -107: return .bottomLeft
         default: return .left
         }
     }
 }
 
-/// Snapshot stored whenever Swish snaps a window on its current display.
+/// Unified directional steering for active 2-finger titlebar swipes.
+///
+/// Solves two classic multi-stage gesture issues cleanly with pure geometry:
+/// 1. **Cardinal → Adjacent Diagonal glide:** If an initial diagonal swipe slightly overshoots
+///    into a cardinal (e.g. `down` instead of `bottomRight`), nudging toward the corner uses
+///    the cumulative vector from touchdown to upgrade smoothly into `bottomRight` instead of
+///    ping-ponging `down ↔ right`.
+/// 2. **Unrestricted Quarter escape:** Quarters are never trapped in a closed 2×2 box —
+///    coasting along the active corner advances the pivot with zero deadzone, so steering
+///    straight right (`right`), straight up (`up`), straight down (`down`), straight left (`left`),
+///    or toward any other corner transitions immediately in a single short flick.
+enum WindowGestureSteering {
+    static func adjacentDiagonals(for cardinal: WindowGesture) -> (WindowGesture, WindowGesture)? {
+        switch cardinal {
+        case .up: return (.topLeft, .topRight)
+        case .down: return (.bottomLeft, .bottomRight)
+        case .left: return (.topLeft, .bottomLeft)
+        case .right: return (.topRight, .bottomRight)
+        default: return nil
+        }
+    }
+
+    /// Advances `(pivotCX, pivotCY)` while fingers naturally coast further in the *active*
+    /// gesture's direction so follow-through never misfires and reversing has zero deadzone lag.
+    static func advancePivotForCoasting(
+        activeGesture: WindowGesture,
+        cx: Float,
+        cy: Float,
+        pivotCX: inout Float,
+        pivotCY: inout Float
+    ) {
+        let dx = cx - pivotCX
+        let dy = cy - pivotCY
+        switch activeGesture {
+        case .left:
+            if dx < 0 { pivotCX = cx }
+        case .right:
+            if dx > 0 { pivotCX = cx }
+        case .up:
+            if dy > 0 { pivotCY = cy }
+        case .down:
+            if dy < 0 { pivotCY = cy }
+        case .topRight:
+            if dx > 0 && dy > 0 {
+                let deg = atan2(dy * WindowGestureClassifier.verticalAspectScale, dx) * 180 / .pi
+                if deg >= 18 && deg < 73 { pivotCX = cx; pivotCY = cy }
+            }
+        case .topLeft:
+            if dx < 0 && dy > 0 {
+                let deg = atan2(dy * WindowGestureClassifier.verticalAspectScale, dx) * 180 / .pi
+                if deg >= 107 && deg < 162 { pivotCX = cx; pivotCY = cy }
+            }
+        case .bottomRight:
+            if dx > 0 && dy < 0 {
+                let deg = atan2(dy * WindowGestureClassifier.verticalAspectScale, dx) * 180 / .pi
+                if deg >= -73 && deg < -18 { pivotCX = cx; pivotCY = cy }
+            }
+        case .bottomLeft:
+            if dx < 0 && dy < 0 {
+                let deg = atan2(dy * WindowGestureClassifier.verticalAspectScale, dx) * 180 / .pi
+                if deg >= -162 && deg < -107 { pivotCX = cx; pivotCY = cy }
+            }
+        default:
+            break
+        }
+    }
+
+    /// Evaluates an active swipe frame to determine whether the user is smoothly upgrading a
+    /// cardinal into an adjacent diagonal or redirecting to any other gesture.
+    /// Returns the preferred candidate gesture (or `nil` to stay on `activeGesture`).
+    static func steer(
+        activeGesture: WindowGesture,
+        rawDX: Float,
+        rawDY: Float,
+        pivotDX: Float,
+        pivotDY: Float,
+        pinchRatio: Float,
+        pinchDelta: Float,
+        sensitivity: GestureSensitivity,
+        canResolve: (WindowGesture) -> Bool
+    ) -> WindowGesture? {
+        // 1. Cardinal → Adjacent Diagonal upgrade using cumulative vector from touchdown
+        //    so slightly off-angle corner swipes glide cleanly into the corner without ping-ponging.
+        if let (adjA, adjB) = adjacentDiagonals(for: activeGesture) {
+            let perpMove: Float = switch activeGesture {
+            case .up, .down: abs(pivotDX)
+            case .left, .right: abs(pivotDY * WindowGestureClassifier.verticalAspectScale)
+            default: 0
+            }
+            if perpMove >= sensitivity.swipeThreshold * 0.45,
+                let cumulative = WindowGestureClassifier.classify(
+                    dx: rawDX, dy: rawDY, pinchRatio: 1.0, pinchDelta: 0, sensitivity: sensitivity),
+                (cumulative == adjA || cumulative == adjB),
+                canResolve(cumulative)
+            {
+                return cumulative
+            }
+        }
+
+        // 2. General pivot-based redirect (works seamlessly from BOTH cardinals and quarters!)
+        guard let candidate = WindowGestureClassifier.classify(
+            dx: pivotDX,
+            dy: pivotDY,
+            pinchRatio: pinchRatio,
+            pinchDelta: pinchDelta,
+            sensitivity: sensitivity
+        ) else {
+            return nil
+        }
+
+        if candidate == activeGesture {
+            return activeGesture
+        }
+        return candidate
+    }
+}
+
+/// Snapshot stored whenever Bespoke snaps a window on its current display.
 /// Tracking both `preSnapFrame` and `snappedFrame` lets Restore automatically reset if the user
 /// manually moves/resizes the window (e.g. via 3-finger drag) or moves it to another display.
-struct SwishSavedFrameRecord: Equatable, Sendable {
+struct SavedWindowFrameRecord: Equatable, Sendable {
     var preSnapFrame: CGRect
     var snappedFrame: CGRect
 }
 
-/// Resolves Swish's two-stage Restore → Center behavior on 2-finger double-tap.
-enum SwishRestoreTarget {
+/// Resolves two-stage Restore → Center behavior on 2-finger double-tap.
+enum WindowRestoreTarget {
     static func resolve(
-        savedRecord: SwishSavedFrameRecord?,
+        savedRecord: SavedWindowFrameRecord?,
         currentFrame: CGRect,
         visibleFrame: CGRect
     ) -> (target: CGRect, consumedSaved: Bool, didRestore: Bool) {
@@ -1066,7 +1325,7 @@ enum SwishRestoreTarget {
                 return (saved, true, true)
             }
         }
-        let centered = SwishGeometry.targetFrame(
+        let centered = WindowSnapGeometry.targetFrame(
             for: .center, currentFrame: currentFrame, visibleFrame: visibleFrame
         ) ?? currentFrame
         return (centered, savedRecord != nil, false)
@@ -1078,14 +1337,14 @@ enum SwishRestoreTarget {
         currentFrame: CGRect,
         visibleFrame: CGRect
     ) -> (target: CGRect, consumedSaved: Bool) {
-        let rec = savedFrame.map { SwishSavedFrameRecord(preSnapFrame: $0, snappedFrame: currentFrame) }
+        let rec = savedFrame.map { SavedWindowFrameRecord(preSnapFrame: $0, snappedFrame: currentFrame) }
         let out = resolve(savedRecord: rec, currentFrame: currentFrame, visibleFrame: visibleFrame)
         return (out.target, out.consumedSaved)
     }
 }
 
 /// Detects clean two-finger double-taps on a window titlebar without misfiring on swipes or pinches.
-final class SwishDoubleTapDetector: @unchecked Sendable {
+final class GestureDoubleTapDetector: @unchecked Sendable {
     static let maxTapDuration: Double = 0.28
     static let maxTapMove: Float = 0.042
     static let minTapPinch: Float = 0.85
@@ -1131,7 +1390,7 @@ final class SwishDoubleTapDetector: @unchecked Sendable {
 }
 
 /// Pure helpers for macOS Mission Control Spaces navigation (symbolic hotkeys `79`/`81` + desktop space checks).
-enum SwishSpaceHelper {
+enum WindowSpaceHelper {
     struct SpaceShortcut: Equatable, Sendable {
         var keyCode: CGKeyCode
         var flags: CGEventFlags

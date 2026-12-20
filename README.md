@@ -1,6 +1,6 @@
 # Bespoke
 
-Bespoke is a native macOS utility built in pure Swift and AppKit. It runs in the background without a Dock icon and combines function-row remapping, trackpad gestures, window snapping, external display brightness, and menu bar system stats in one small app.
+Bespoke is a native macOS utility built in pure Swift and AppKit. It runs in the background without a Dock icon and combines function-row remapping, trackpad gestures, window snapping, external display brightness, menu bar system stats, and lightweight daily tools in one small app.
 
 Open Bespoke from Spotlight or `/Applications` to change settings. Close the window and it keeps running.
 
@@ -13,13 +13,13 @@ This is a personal project built for current macOS and Apple Silicon hardware, s
 
 ## Features
 
-- **Function row.** Remap Spotlight (F4), Dictation (F5), and Do Not Disturb (F6) to custom keyboard shortcuts or Apple Shortcuts workflows, or leave them native.
+- **Function row & keyboard tweaks.** Remap Spotlight (F4), Dictation (F5), and Do Not Disturb (F6) to custom keyboard shortcuts or Apple Shortcuts workflows (while letting modified chords like `⌥F5` pass through), remove macOS's Caps Lock activation delay via IOKit HID, and prevent accidental `⌘Q` quits with a custom quit shortcut (`⇧⌘Q` by default).
 - **Space switching speed.** Control how fast macOS switches Spaces on three or four finger trackpad swipes, from Apple's native animation down to instant.
 - **Trackpad edge sliders.** Slide one finger up or down inside the left or right edge strip of your trackpad to adjust brightness or volume. Resting palms, corner touches, and touches right after typing are ignored.
-- **Titlebar window gestures.** Hover over any window's titlebar and use two fingers to maximize, snap halves, switch into quarters, thirds, or sixths, pinch to minimize or close, double-tap to restore, or move windows across displays and Spaces. Includes a customizable cancel timeout and per-gesture modifier keys.
-- **Activate window on hover.** Automatically raise whichever window sits under your cursor after a configurable millisecond delay.
+- **Titlebar & Dock gestures.** Hover over any window's titlebar and use two fingers to maximize, snap halves, glide smoothly into quarters, thirds, or sixths, pinch to minimize or close, double-tap to restore, or move windows across displays and Spaces (automatically preserving fixed-size windows). Hover over any running app's Dock icon to use your Quit, Hide, Minimize, Close, and Full Screen gestures directly from the Dock. Includes a customizable cancel timeout, per-gesture modifier keys, window activation on hover, and automatic unminimize on app switch.
 - **External display brightness.** Press your MacBook brightness keys to adjust whichever screen your cursor is currently on. This feature is not meant for Apple displays (such as Studio Display or Pro Display XDR, which already support native macOS brightness). It is built for third-party monitors connected over USB-C or DisplayPort that do not support native macOS brightness controls, where you would normally have to use the physical buttons on the monitor or install separate software. Bespoke writes brightness directly over DDC/CI while leaving built-in displays to macOS.
-- **Menu bar and system stats.** Choose between a live battery indicator with charging time, a small Bespoke icon, or a hidden menu bar item. Click it to view Battery and Bluetooth, per-core CPU, thermals, GPU, Memory, Storage, and Network telemetry.
+- **Menu bar and system stats.** Choose between a live battery indicator with charging time, a small Bespoke icon, or a hidden menu bar item. Click it to view Battery and Bluetooth, per-core CPU, thermals, GPU, Memory, Storage, Network telemetry, and quick toggles for Keep Awake, Mute Mic, and Cleaning Mode. Plain-click the macOS Sound menu bar item to reveal input devices without holding Option, and on macOS 27.3+ hide the System & App Protection Override Live Activity and its fallback menu bar icon without Full Disk Access or disabling SIP.
+- **Tools.** Built-in Keep Awake (native IOKit power assertions with a display + coffee mug status icon while active), pure-black Cleaning Mode (locks input; 5× `Esc` to unlock), system-wide CoreAudio Mute Microphone (no Microphone permission or orange mic dot), Finder `⌘X`/`⌘V` cut & paste, one-click DMG app installer with auto-eject & Trash, and Dock spacers.
 - **Updates and guides.** Includes interactive wireframe guides inside settings, an in-app changelog synced with GitHub Releases, and optional automatic update checks.
 
 ## Installing
