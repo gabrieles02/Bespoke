@@ -32,6 +32,15 @@ private func bespokeHIDServiceCopyEvent(
 @_silgen_name("IOHIDEventGetFloatValue")
 private func bespokeHIDEventGetFloatValue(_ event: UnsafeRawPointer, _ field: Int32) -> Double
 
+private typealias CopyActivePMPreferencesFn = @convention(c) () -> Unmanaged<CFDictionary>?
+
+private let copyActivePMPreferencesSymbol: CopyActivePMPreferencesFn? = {
+    guard let handle = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_LAZY),
+        let sym = dlsym(handle, "IOPMCopyActivePMPreferences")
+    else { return nil }
+    return unsafeBitCast(sym, to: CopyActivePMPreferencesFn.self)
+}()
+
 // MARK: - Chart Timeframe Presets
 
 enum StatsChartRange: String, CaseIterable, Sendable {
@@ -160,6 +169,21 @@ struct BatteryHistoryPoint: Equatable, Codable, Sendable {
     var externalConnected: Bool? = nil
 }
 
+/// Active macOS Energy Mode (`Low Power`, `Automatic`, or `High Power`).
+enum EnergyMode: String, Equatable, Sendable {
+    case lowPower
+    case automatic
+    case highPower
+
+    var title: String {
+        switch self {
+        case .lowPower: "Low Power"
+        case .automatic: "Automatic"
+        case .highPower: "High Power"
+        }
+    }
+}
+
 struct BatterySnapshot: Equatable, Sendable {
     var percent: Int = 100
     var externalConnected: Bool = false
@@ -176,9 +200,12 @@ struct BatterySnapshot: Equatable, Sendable {
     var cycleCount: Int = 0
     var healthPercent: Double = 100
     var condition: String = "Normal"
+    var energyMode: EnergyMode = .automatic
     var isPresent: Bool = false
     var accessories: [BluetoothBattery] = []
     var history: [BatteryHistoryPoint] = []
+
+    var isLowPowerMode: Bool { energyMode == .lowPower }
 
     /// True when plugged into external power, not charging, and below 100% (e.g. charge limit reached).
     var isChargingPaused: Bool {
@@ -396,6 +423,28 @@ struct RingBuffer {
 
 /// Pure telemetry math & grading helpers (unit-tested in edge-cases-test.swift).
 enum TelemetryMath {
+    /// Resolves the active macOS Energy Mode from `ProcessInfo.isLowPowerModeEnabled` and the
+    /// active power-source dictionary (`AC Power` / `Battery Power`) returned by IOKit.
+    static func resolveEnergyMode(
+        isLowPowerModeEnabled: Bool,
+        activePowerPrefs: [String: Any]?
+    ) -> EnergyMode {
+        if isLowPowerModeEnabled { return .lowPower }
+        if let prefs = activePowerPrefs {
+            if (prefs["HighPowerMode"] as? NSNumber)?.intValue == 1
+                || (prefs["PowerMode"] as? NSNumber)?.intValue == 2
+            {
+                return .highPower
+            }
+            if (prefs["LowPowerMode"] as? NSNumber)?.intValue == 1
+                || (prefs["PowerMode"] as? NSNumber)?.intValue == 1
+            {
+                return .lowPower
+            }
+        }
+        return .automatic
+    }
+
     /// Computes an Activity-Monitor-aligned memory pressure percentage (`0...100`).
     static func memoryPressurePercent(
         totalBytes: UInt64,
@@ -865,6 +914,7 @@ final class SystemTelemetry {
     private let worker = TelemetryWorker()
     private var liveTimer: DispatchSourceTimer?
     private var powerSourceRunLoop: CFRunLoopSource?
+    private var powerStateObserver: NSObjectProtocol?
     private var sleepObservers: [NSObjectProtocol] = []
     private var isPopoverOpen = false
     private var activeFlyoutNeedsProcesses = false
@@ -1098,18 +1148,30 @@ final class SystemTelemetry {
     }
 
     private func installPowerSourceObserver() {
-        guard powerSourceRunLoop == nil else { return }
-        let ctx = Unmanaged.passUnretained(self).toOpaque()
-        if let src = IOPSNotificationCreateRunLoopSource(
-            { context in
-                guard let context else { return }
-                let me = Unmanaged<SystemTelemetry>.fromOpaque(context).takeUnretainedValue()
-                MainActor.assumeIsolated { me.sampleBatteryOnly() }
-            },
-            ctx
-        )?.takeRetainedValue() {
-            CFRunLoopAddSource(CFRunLoopGetMain(), src, .commonModes)
-            powerSourceRunLoop = src
+        if powerSourceRunLoop == nil {
+            let ctx = Unmanaged.passUnretained(self).toOpaque()
+            if let src = IOPSNotificationCreateRunLoopSource(
+                { context in
+                    guard let context else { return }
+                    let me = Unmanaged<SystemTelemetry>.fromOpaque(context).takeUnretainedValue()
+                    MainActor.assumeIsolated { me.sampleBatteryOnly() }
+                },
+                ctx
+            )?.takeRetainedValue() {
+                CFRunLoopAddSource(CFRunLoopGetMain(), src, .commonModes)
+                powerSourceRunLoop = src
+            }
+        }
+        if powerStateObserver == nil {
+            powerStateObserver = NotificationCenter.default.addObserver(
+                forName: Notification.Name.NSProcessInfoPowerStateDidChange,
+                object: nil,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.sampleBatteryOnly()
+                }
+            }
         }
     }
 
@@ -1118,6 +1180,10 @@ final class SystemTelemetry {
             CFRunLoopRemoveSource(CFRunLoopGetMain(), src, .commonModes)
             CFRunLoopSourceInvalidate(src)
             powerSourceRunLoop = nil
+        }
+        if let obs = powerStateObserver {
+            NotificationCenter.default.removeObserver(obs)
+            powerStateObserver = nil
         }
     }
 
@@ -1599,18 +1665,25 @@ private final class TelemetryWorker: @unchecked Sendable {
 
         let service = IOServiceGetMatchingService(
             kIOMainPortDefault, IOServiceMatching("AppleSmartBattery"))
-        guard service != 0 else { return b }
+        guard service != 0 else {
+            b.energyMode = Self.readEnergyMode(externalConnected: true)
+            return b
+        }
         defer { IOObjectRelease(service) }
 
         var propsUnmanaged: Unmanaged<CFMutableDictionary>?
         guard IORegistryEntryCreateCFProperties(service, &propsUnmanaged, kCFAllocatorDefault, 0)
             == KERN_SUCCESS,
             let dict = propsUnmanaged?.takeRetainedValue() as? [String: Any]
-        else { return b }
+        else {
+            b.energyMode = Self.readEnergyMode(externalConnected: false)
+            return b
+        }
 
         b.isPresent = true
         b.percent = (dict["CurrentCapacity"] as? Int) ?? 100
         b.externalConnected = (dict["ExternalConnected"] as? Bool) ?? false
+        b.energyMode = Self.readEnergyMode(externalConnected: b.externalConnected)
         b.isCharging = (dict["IsCharging"] as? Bool) ?? false
         b.fullyCharged = (dict["FullyCharged"] as? Bool) ?? false
         b.cycleCount = (dict["CycleCount"] as? Int) ?? 0
@@ -1693,6 +1766,19 @@ private final class TelemetryWorker: @unchecked Sendable {
             b.history = batteryHistory
         }
         return b
+    }
+
+    private static func readEnergyMode(externalConnected: Bool) -> EnergyMode {
+        let isLowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+        var activePrefs: [String: Any]? = nil
+        if let dict = copyActivePMPreferencesSymbol?()?.takeRetainedValue() as? [String: Any] {
+            let sourceKey = externalConnected ? "AC Power" : "Battery Power"
+            activePrefs = dict[sourceKey] as? [String: Any]
+        }
+        return TelemetryMath.resolveEnergyMode(
+            isLowPowerModeEnabled: isLowPower,
+            activePowerPrefs: activePrefs
+        )
     }
 
     private func readBluetoothAccessories() -> [BluetoothBattery] {

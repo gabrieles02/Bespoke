@@ -271,6 +271,19 @@ final class StatsFlyoutPanel {
                 StatsRowFactory.makeKeyValueRow(key: "Power Adapter", value: "On Battery", valueColor: StatsInk.secondary),
                 in: powerCard)
         }
+        let energyModeColor: NSColor = {
+            switch bat.energyMode {
+            case .lowPower: StatsPalette.amber
+            case .highPower: StatsPalette.coral
+            case .automatic: StatsInk.secondary
+            }
+        }()
+        addToCard(
+            StatsRowFactory.makeKeyValueRow(
+                key: "Energy Mode",
+                value: bat.energyMode.title,
+                valueColor: energyModeColor),
+            in: powerCard)
         let batWatts = abs(bat.batteryWatts) < 0.05 ? "0 W" : String(format: "%.1f W", abs(bat.batteryWatts))
         addToCard(StatsRowFactory.makeKeyValueRow(key: "Battery", value: batWatts), in: powerCard)
         addToCard(

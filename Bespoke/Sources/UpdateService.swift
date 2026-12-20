@@ -79,7 +79,7 @@ final class UpdateService {
     private var observers: [UUID: () -> Void] = [:]
 
     var currentVersion: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.4.1"
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.4.2"
     }
 
     var feedbackURL: URL {
@@ -379,6 +379,19 @@ final class UpdateService {
 
     /// Bundled release notes shown immediately offline or before the first GitHub fetch completes.
     static let bundledFallbackReleases: [ReleaseNote] = [
+        ReleaseNote(
+            tagName: "v1.4.2",
+            version: "1.4.2",
+            title: "Bespoke 1.4.2",
+            publishedDate: nil,
+            body: """
+            ## New
+            - **Energy Mode indicator**: shows your Mac's active Energy Mode (`Low Power`, `Automatic`, or `High Power`) inside **Devices & Power → Power**, updating live with zero extra polling or permissions
+            - **Battery silhouette & Low Power Mode menu bar accent**: redesigned the menu bar battery glyph with a right-end terminal cap and added a subtle yellow outline + cap accent whenever Low Power Mode is active (with yellow highlights on the paused/charging stacked icons too)
+            """,
+            htmlURL: "https://github.com/\(repoOwner)/\(repoName)/releases/tag/v1.4.2",
+            downloadURL: nil
+        ),
         ReleaseNote(
             tagName: "v1.4.1",
             version: "1.4.1",

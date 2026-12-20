@@ -1143,6 +1143,15 @@ struct EdgeCases {
             StatsChartPreferences.networkRange() == .oneMin,
             "L12c unsupported network timeframe falls back cleanly to 1m")
         resetDefaults()
+
+        expect(
+            TelemetryMath.resolveEnergyMode(isLowPowerModeEnabled: true, activePowerPrefs: nil) == .lowPower
+                && TelemetryMath.resolveEnergyMode(isLowPowerModeEnabled: false, activePowerPrefs: ["LowPowerMode": 1]) == .lowPower
+                && TelemetryMath.resolveEnergyMode(isLowPowerModeEnabled: false, activePowerPrefs: ["HighPowerMode": 1]) == .highPower
+                && TelemetryMath.resolveEnergyMode(isLowPowerModeEnabled: false, activePowerPrefs: ["PowerMode": 2]) == .highPower
+                && TelemetryMath.resolveEnergyMode(isLowPowerModeEnabled: false, activePowerPrefs: ["LowPowerMode": 0]) == .automatic
+                && TelemetryMath.resolveEnergyMode(isLowPowerModeEnabled: false, activePowerPrefs: nil) == .automatic,
+            "L13 EnergyMode resolves Low Power, High Power, and Automatic accurately")
     }
 
     // MARK: - M: Version comparison & auto-update preference persistence.
