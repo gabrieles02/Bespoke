@@ -79,7 +79,7 @@ final class UpdateService {
     private var observers: [UUID: () -> Void] = [:]
 
     var currentVersion: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.4.2"
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.4.3"
     }
 
     var feedbackURL: URL {
@@ -379,6 +379,19 @@ final class UpdateService {
 
     /// Bundled release notes shown immediately offline or before the first GitHub fetch completes.
     static let bundledFallbackReleases: [ReleaseNote] = [
+        ReleaseNote(
+            tagName: "v1.4.3",
+            version: "1.4.3",
+            title: "Bespoke 1.4.3",
+            publishedDate: nil,
+            body: """
+            ## Improvements
+            - **Redesigned one-click DMG installer**: opens centered on the active display in native Liquid Glass with just **Dismiss** (`Esc`) and **Install** / **Replace** (`Return`) — no duplicate close buttons or progress dialogs
+            - **Faster & automatic**: detects mounted DMGs at user-interactive priority, dismisses immediately when you click Install, and copies to `/Applications`, ejects the volume, and moves the `.dmg` to Trash silently in the background
+            """,
+            htmlURL: "https://github.com/\(repoOwner)/\(repoName)/releases/tag/v1.4.3",
+            downloadURL: nil
+        ),
         ReleaseNote(
             tagName: "v1.4.2",
             version: "1.4.2",

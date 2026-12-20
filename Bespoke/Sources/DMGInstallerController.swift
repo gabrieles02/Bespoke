@@ -4,10 +4,11 @@ import QuartzCore
 /// Event-driven one-click DMG app installer.
 ///
 /// - Zero timers, zero polling: subscribes to `NSWorkspace.didMountNotification` ONLY when enabled.
-/// - Runs `hdiutil info -plist` on-demand (~30 ms) only when a newly mounted local volume contains
-///   at least one `.app` bundle, confirming it is a mounted `.dmg`/`.img` disk image.
-/// - Presents a sleek Hairline Glass panel to install the `.app` into `/Applications` (safely
-///   trashing any replaced version), eject the DMG, and optionally move the `.dmg` file to Trash.
+/// - Runs `hdiutil info -plist` on-demand (~30 ms) at `.userInteractive` priority only when a newly
+///   mounted local volume contains at least one `.app` bundle, confirming it is a disk image.
+/// - Shows a minimal centered Liquid Glass prompt with only **Dismiss** and **Install** (or **Replace**).
+/// - Clicking **Install** closes the prompt immediately and performs the copy to `/Applications`,
+///   volume eject, and `.dmg` Trash move automatically in the background.
 @MainActor
 final class DMGInstallerController {
     static let shared = DMGInstallerController()
@@ -28,7 +29,8 @@ final class DMGInstallerController {
     private weak var store: SettingsStore?
     private var mountObserver: NSObjectProtocol?
     private var unmountObserver: NSObjectProtocol?
-    private let workQueue = DispatchQueue(label: "com.bespoke.app.dmg-installer", qos: .utility)
+    private let workQueue = DispatchQueue(
+        label: "com.bespoke.app.dmg-installer", qos: .userInteractive)
 
     private var activePanel: DMGInstallerPanelController?
     private var activeVolumePath: String?
@@ -109,7 +111,7 @@ final class DMGInstallerController {
     private func handleDidUnmount(volumeURL: URL) {
         guard let activeVolumePath else { return }
         if volumeURL.standardizedFileURL.path == activeVolumePath {
-            activePanel?.noteVolumeUnmountedExternally()
+            dismissPanel()
         }
     }
 
@@ -119,7 +121,15 @@ final class DMGInstallerController {
         let autoTrash = store?.toolsConfig.dmgAutoTrashAfterInstall ?? true
         let controller = DMGInstallerPanelController(
             session: session,
-            autoTrashDMG: autoTrash,
+            onInstall: { [weak self] app in
+                self?.dismissPanel()
+                Self.installInBackground(
+                    app: app,
+                    volumeURL: session.volumeURL,
+                    dmgURL: session.dmgURL,
+                    trashDMG: autoTrash
+                )
+            },
             onDismiss: { [weak self] in
                 self?.activePanel = nil
                 self?.activeVolumePath = nil
@@ -133,6 +143,89 @@ final class DMGInstallerController {
         activePanel?.closePanel()
         activePanel = nil
         activeVolumePath = nil
+    }
+
+    // MARK: - Silent Automatic Background Install + Eject + Trash DMG
+
+    private static func installInBackground(
+        app: CandidateApp,
+        volumeURL: URL,
+        dmgURL: URL,
+        trashDMG: Bool
+    ) {
+        DispatchQueue.global(qos: .userInitiated).async {
+            let errorMessage = performInstall(
+                appURL: app.sourceURL,
+                volumeURL: volumeURL,
+                dmgURL: dmgURL,
+                trashDMG: trashDMG
+            )
+            if let errorMessage {
+                Task { @MainActor in
+                    SystemToastHUD.shared.show(
+                        text: errorMessage,
+                        symbolName: "exclamationmark.triangle.fill",
+                        tint: .systemOrange,
+                        duration: 2.6
+                    )
+                }
+            }
+        }
+    }
+
+    private nonisolated static func performInstall(
+        appURL: URL,
+        volumeURL: URL,
+        dmgURL: URL,
+        trashDMG: Bool
+    ) -> String? {
+        let fm = FileManager.default
+        let appsDir = URL(fileURLWithPath: "/Applications", isDirectory: true)
+        let destURL = appsDir.appendingPathComponent(appURL.lastPathComponent)
+
+        // Safely move any existing copy to Trash before copying the new bundle.
+        if fm.fileExists(atPath: destURL.path) {
+            do {
+                try fm.trashItem(at: destURL, resultingItemURL: nil)
+            } catch {
+                return "Could not replace \(appURL.deletingPathExtension().lastPathComponent)"
+            }
+        }
+
+        do {
+            try fm.copyItem(at: appURL, to: destURL)
+        } catch {
+            return "Could not install \(appURL.deletingPathExtension().lastPathComponent)"
+        }
+
+        // Eject the mounted DMG volume (retry briefly if Finder still has the window open).
+        if !detachVolume(at: volumeURL.path, force: false) {
+            usleep(250_000)
+            if !detachVolume(at: volumeURL.path, force: false) {
+                _ = detachVolume(at: volumeURL.path, force: true)
+            }
+        }
+
+        if trashDMG, fm.fileExists(atPath: dmgURL.path) {
+            try? fm.trashItem(at: dmgURL, resultingItemURL: nil)
+        }
+        return nil
+    }
+
+    @discardableResult
+    private nonisolated static func detachVolume(at path: String, force: Bool) -> Bool {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/hdiutil")
+        proc.arguments = force ? ["detach", path, "-force", "-quiet"] : ["detach", path, "-quiet"]
+        proc.standardOutput = FileHandle.nullDevice
+        proc.standardError = FileHandle.nullDevice
+        do {
+            try proc.run()
+            proc.waitUntilExit()
+            return proc.terminationStatus == 0
+        } catch {
+            return false
+        }
     }
 
     // MARK: - Off-Main Volume & DMG Inspection
@@ -219,92 +312,100 @@ final class DMGInstallerController {
     }
 }
 
-// MARK: - Translucent One-Click DMG Installer Floating Panel
+// MARK: - Centered Minimal Liquid Glass Prompt (Install or Dismiss, Then Gone)
+
+@MainActor
+private final class DMGInstallerPanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { false }
+}
 
 @MainActor
 private final class DMGInstallerPanelController {
     private let session: DMGInstallerController.MountedDMGSession
-    private var autoTrashDMG: Bool
+    private let onInstall: (DMGInstallerController.CandidateApp) -> Void
     private let onDismiss: () -> Void
 
     private var selectedIndex: Int = 0
-    private var isInstalling = false
-    private var isCompleted = false
-    private var installedAppURL: URL?
-    private var autoCloseWork: DispatchWorkItem?
+    private var panel: DMGInstallerPanel?
+    private var localKeyMonitor: Any?
 
-    private var panel: NSPanel?
     private let iconView = NSImageView()
     private let titleLabel = NSTextField(labelWithString: "")
-    private let subtitleLabel = NSTextField(wrappingLabelWithString: "")
-    private let statusLabel = NSTextField(wrappingLabelWithString: "")
-    private let spinner = NSProgressIndicator()
+    private let subtitleLabel = NSTextField(labelWithString: "")
     private var appPicker: NSPopUpButton?
-    private var primaryButton: SubtlePillButton?
-    private var secondaryButton: SubtlePillButton?
-    private let buttonRow = NSStackView()
+    private let installButton = DMGActionPillButton(title: "Install", isPrimary: true)
+    private let dismissButton = DMGActionPillButton(title: "Dismiss", isPrimary: false)
+
+    private static let cardWidth: CGFloat = 264
 
     init(
         session: DMGInstallerController.MountedDMGSession,
-        autoTrashDMG: Bool,
+        onInstall: @escaping (DMGInstallerController.CandidateApp) -> Void,
         onDismiss: @escaping () -> Void
     ) {
         self.session = session
-        self.autoTrashDMG = autoTrashDMG
+        self.onInstall = onInstall
         self.onDismiss = onDismiss
     }
 
     func show() {
-        let width: CGFloat = 336
-        let p = NSPanel(
-            contentRect: NSRect(x: 0, y: 0, width: width, height: 150),
+        let m = StatsGlassPanelShell.shadowMargin
+        let content = buildContent(width: Self.cardWidth)
+        let shell = StatsGlassPanelShell(contentView: content)
+        shell.layoutSubtreeIfNeeded()
+        let contentFit = content.fittingSize
+        let glassSize = NSSize(width: Self.cardWidth, height: max(150, ceil(contentFit.height)))
+        let panelSize = NSSize(width: glassSize.width + m * 2, height: glassSize.height + m * 2)
+
+        let p = DMGInstallerPanel(
+            contentRect: NSRect(origin: .zero, size: panelSize),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
         )
         p.isReleasedWhenClosed = false
         p.hidesOnDeactivate = false
-        p.hasShadow = true
+        p.hasShadow = false
         p.isOpaque = false
         p.backgroundColor = .clear
         p.isRestorable = false
         p.animationBehavior = .none
         p.level = .floating
         p.collectionBehavior = [.canJoinAllSpaces, .transient, .ignoresCycle, .fullScreenAuxiliary]
+        p.contentView = shell
 
-        let root = buildContent(width: width)
-        p.contentView = root
-        root.layoutSubtreeIfNeeded()
-        let fit = root.fittingSize
-        let size = NSSize(width: width, height: max(124, ceil(fit.height)))
-
-        let screen = NSScreen.main ?? NSScreen.screens.first
+        // Center cleanly in the middle of the active display (cursor screen, else main).
+        let mouse = NSEvent.mouseLocation
+        let screen = NSScreen.screens.first(where: { $0.frame.contains(mouse) })
+            ?? NSScreen.main
+            ?? NSScreen.screens.first
         let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
         let origin = NSPoint(
-            x: (visible.maxX - size.width - 18).rounded(),
-            y: (visible.maxY - size.height - 18).rounded()
+            x: (visible.midX - panelSize.width * 0.5).rounded(),
+            y: (visible.midY - panelSize.height * 0.5 + 18).rounded()
         )
 
-        p.setFrame(NSRect(origin: origin, size: size), display: true)
+        p.setFrame(NSRect(origin: origin, size: panelSize), display: true)
         p.alphaValue = 0
-        p.orderFrontRegardless()
+        NSApp.activate(ignoringOtherApps: true)
+        p.makeKeyAndOrderFront(nil)
         self.panel = p
 
+        installKeyMonitor()
+
         NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0.16
+            ctx.duration = 0.14
             ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
             p.animator().alphaValue = 1
         }
     }
 
-    func noteVolumeUnmountedExternally() {
-        guard !isInstalling && !isCompleted else { return }
-        closePanel()
-    }
-
     func closePanel() {
-        autoCloseWork?.cancel()
-        autoCloseWork = nil
+        if let mon = localKeyMonitor {
+            NSEvent.removeMonitor(mon)
+            localKeyMonitor = nil
+        }
         guard let p = panel else { return }
         panel = nil
         p.orderOut(nil)
@@ -312,75 +413,56 @@ private final class DMGInstallerPanelController {
         onDismiss()
     }
 
+    private func installKeyMonitor() {
+        guard localKeyMonitor == nil else { return }
+        localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) {
+            [weak self] event in
+            guard let self, self.panel != nil else { return event }
+            if event.keyCode == 53 {  // Esc -> Dismiss
+                self.closePanel()
+                return nil
+            }
+            if event.keyCode == 36 || event.keyCode == 76 {  // Return / Enter -> Install
+                self.triggerInstall()
+                return nil
+            }
+            return event
+        }
+    }
+
     private func buildContent(width: CGFloat) -> NSView {
-        let glass = TranslucentBackdropView(
-            material: .hudWindow,
-            darkTintAlpha: 0.24,
-            lightTintAlpha: 0.34,
-            state: .active
-        )
-        glass.wantsLayer = true
-        glass.layer?.cornerRadius = 15
-        glass.layer?.masksToBounds = true
-        glass.layer?.borderWidth = 1
-        let isDark = glass.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        glass.layer?.borderColor =
-            (isDark ? NSColor.white.withAlphaComponent(0.16) : NSColor.black.withAlphaComponent(0.12))
-            .cgColor
+        let root = NSView()
+        root.translatesAutoresizingMaskIntoConstraints = false
 
         let mainStack = NSStackView()
         mainStack.orientation = .vertical
-        mainStack.alignment = .leading
-        mainStack.spacing = 12
+        mainStack.alignment = .centerX
+        mainStack.spacing = 6
         mainStack.translatesAutoresizingMaskIntoConstraints = false
-        glass.addSubview(mainStack)
-
-        // Header row: icon + title/subtitle + close x
-        let headerRow = NSStackView()
-        headerRow.orientation = .horizontal
-        headerRow.alignment = .top
-        headerRow.spacing = 12
+        root.addSubview(mainStack)
 
         iconView.imageScaling = .scaleProportionallyUpOrDown
         iconView.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
-            iconView.widthAnchor.constraint(equalToConstant: 44),
-            iconView.heightAnchor.constraint(equalToConstant: 44),
+            iconView.widthAnchor.constraint(equalToConstant: 56),
+            iconView.heightAnchor.constraint(equalToConstant: 56),
         ])
 
-        let textCol = NSStackView()
-        textCol.orientation = .vertical
-        textCol.alignment = .leading
-        textCol.spacing = 3
-
-        titleLabel.font = .systemFont(ofSize: 13.5, weight: .semibold)
-        titleLabel.textColor = .labelColor
+        titleLabel.font = .systemFont(ofSize: 14, weight: .semibold)
+        titleLabel.textColor = StatsInk.primary
+        titleLabel.alignment = .center
         titleLabel.lineBreakMode = .byTruncatingTail
 
-        subtitleLabel.font = .systemFont(ofSize: 11.5)
-        subtitleLabel.textColor = .secondaryLabelColor
-        subtitleLabel.maximumNumberOfLines = 2
-        subtitleLabel.preferredMaxLayoutWidth = width - 118
+        subtitleLabel.font = .systemFont(ofSize: 11.5, weight: .regular)
+        subtitleLabel.textColor = StatsInk.muted
+        subtitleLabel.alignment = .center
+        subtitleLabel.lineBreakMode = .byTruncatingTail
 
-        textCol.addArrangedSubview(titleLabel)
-        textCol.addArrangedSubview(subtitleLabel)
+        mainStack.addArrangedSubview(iconView)
+        mainStack.setCustomSpacing(10, after: iconView)
+        mainStack.addArrangedSubview(titleLabel)
+        mainStack.addArrangedSubview(subtitleLabel)
 
-        let spacer = NSView()
-        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
-
-        let closeBtn = SubtlePillButton(title: "", symbolName: "xmark", role: .neutral)
-        closeBtn.toolTip = "Dismiss"
-        closeBtn.onClick = { [weak self] in self?.closePanel() }
-
-        headerRow.addArrangedSubview(iconView)
-        headerRow.addArrangedSubview(textCol)
-        headerRow.addArrangedSubview(spacer)
-        headerRow.addArrangedSubview(closeBtn)
-        mainStack.addArrangedSubview(headerRow)
-        headerRow.leadingAnchor.constraint(equalTo: mainStack.leadingAnchor).isActive = true
-        headerRow.trailingAnchor.constraint(equalTo: mainStack.trailingAnchor).isActive = true
-
-        // Multi-app picker only when DMG contains >1 .app bundle
         if session.apps.count > 1 {
             let picker = NSPopUpButton(frame: .zero, pullsDown: false)
             picker.controlSize = .small
@@ -391,107 +473,58 @@ private final class DMGInstallerPanelController {
             picker.target = self
             picker.action = #selector(appSelectionChanged(_:))
             appPicker = picker
+            mainStack.setCustomSpacing(10, after: subtitleLabel)
             mainStack.addArrangedSubview(picker)
             picker.leadingAnchor.constraint(equalTo: mainStack.leadingAnchor).isActive = true
             picker.trailingAnchor.constraint(equalTo: mainStack.trailingAnchor).isActive = true
         }
 
-        // Status / progress line (hidden until installing or error)
-        let statusRow = NSStackView()
-        statusRow.orientation = .horizontal
-        statusRow.alignment = .centerY
-        statusRow.spacing = 6
+        dismissButton.onClick = { [weak self] in self?.closePanel() }
+        installButton.onClick = { [weak self] in self?.triggerInstall() }
 
-        spinner.style = .spinning
-        spinner.controlSize = .small
-        spinner.isDisplayedWhenStopped = false
-
-        statusLabel.font = .systemFont(ofSize: 11.5)
-        statusLabel.textColor = .secondaryLabelColor
-        statusLabel.maximumNumberOfLines = 2
-        statusLabel.preferredMaxLayoutWidth = width - 48
-        statusLabel.isHidden = true
-
-        statusRow.addArrangedSubview(spinner)
-        statusRow.addArrangedSubview(statusLabel)
-        mainStack.addArrangedSubview(statusRow)
-
-        // Action buttons
+        let buttonRow = NSStackView(views: [dismissButton, installButton])
         buttonRow.orientation = .horizontal
+        buttonRow.distribution = .fillEqually
         buttonRow.alignment = .centerY
         buttonRow.spacing = 8
-        rebuildButtons(installed: false)
+
+        mainStack.setCustomSpacing(16, after: mainStack.arrangedSubviews.last ?? subtitleLabel)
         mainStack.addArrangedSubview(buttonRow)
         buttonRow.leadingAnchor.constraint(equalTo: mainStack.leadingAnchor).isActive = true
         buttonRow.trailingAnchor.constraint(equalTo: mainStack.trailingAnchor).isActive = true
 
         NSLayoutConstraint.activate([
-            glass.widthAnchor.constraint(equalToConstant: width),
-            mainStack.leadingAnchor.constraint(equalTo: glass.leadingAnchor, constant: 16),
-            mainStack.trailingAnchor.constraint(equalTo: glass.trailingAnchor, constant: -16),
-            mainStack.topAnchor.constraint(equalTo: glass.topAnchor, constant: 14),
-            mainStack.bottomAnchor.constraint(equalTo: glass.bottomAnchor, constant: -14),
+            root.widthAnchor.constraint(equalToConstant: width),
+            mainStack.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 18),
+            mainStack.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -18),
+            mainStack.topAnchor.constraint(equalTo: root.topAnchor, constant: 18),
+            mainStack.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -16),
         ])
 
         refreshSelectedAppUI()
-        return glass
-    }
-
-    private func rebuildButtons(installed: Bool) {
-        for v in buttonRow.arrangedSubviews {
-            buttonRow.removeArrangedSubview(v)
-            v.removeFromSuperview()
-        }
-
-        let sp = NSView()
-        sp.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        buttonRow.addArrangedSubview(sp)
-
-        if installed {
-            let doneBtn = SubtlePillButton(title: "Done", role: .neutral)
-            doneBtn.onClick = { [weak self] in self?.closePanel() }
-            let openBtn = SubtlePillButton(title: "Open App", symbolName: "arrow.up.forward", role: .prominent)
-            openBtn.onClick = { [weak self] in
-                if let url = self?.installedAppURL {
-                    NSWorkspace.shared.openApplication(
-                        at: url,
-                        configuration: NSWorkspace.OpenConfiguration()
-                    )
-                }
-                self?.closePanel()
-            }
-            secondaryButton = doneBtn
-            primaryButton = openBtn
-            buttonRow.addArrangedSubview(doneBtn)
-            buttonRow.addArrangedSubview(openBtn)
-        } else {
-            let dismissBtn = SubtlePillButton(title: "Dismiss", role: .neutral)
-            dismissBtn.onClick = { [weak self] in self?.closePanel() }
-            let app = session.apps[selectedIndex]
-            let actionTitle = app.existingVersion != nil ? "Replace in Applications" : "Install to Applications"
-            let installBtn = SubtlePillButton(title: actionTitle, symbolName: "square.and.arrow.down", role: .prominent)
-            installBtn.onClick = { [weak self] in self?.beginInstall() }
-            secondaryButton = dismissBtn
-            primaryButton = installBtn
-            buttonRow.addArrangedSubview(dismissBtn)
-            buttonRow.addArrangedSubview(installBtn)
-        }
+        return root
     }
 
     private func refreshSelectedAppUI() {
         let app = session.apps[selectedIndex]
         iconView.image = NSWorkspace.shared.icon(forFile: app.sourceURL.path)
+
+        let isReplace = app.existingVersion != nil
+        titleLabel.stringValue = isReplace ? "Replace \(app.name)?" : "Install \(app.name)?"
+        installButton.setTitle(isReplace ? "Replace" : "Install")
+
         if let ver = app.version, !ver.isEmpty {
-            titleLabel.stringValue = "\(app.name) \(ver)"
+            if let existing = app.existingVersion, existing != "installed" {
+                subtitleLabel.stringValue = "\(ver) · replaces \(existing)"
+            } else {
+                subtitleLabel.stringValue = "Version \(ver)"
+            }
+            subtitleLabel.isHidden = false
+        } else if app.existingVersion != nil {
+            subtitleLabel.stringValue = "Already in Applications"
+            subtitleLabel.isHidden = false
         } else {
-            titleLabel.stringValue = app.name
-        }
-        if let existing = app.existingVersion {
-            let trashNote = autoTrashDMG ? " · Ejects & trashes DMG" : " · Ejects DMG"
-            subtitleLabel.stringValue = "Replaces \(existing) in Applications\(trashNote)"
-        } else {
-            let trashNote = autoTrashDMG ? "Ejects & moves DMG to Trash" : "Ejects DMG after install"
-            subtitleLabel.stringValue = trashNote
+            subtitleLabel.isHidden = true
         }
     }
 
@@ -500,123 +533,116 @@ private final class DMGInstallerPanelController {
         guard idx >= 0 && idx < session.apps.count else { return }
         selectedIndex = idx
         refreshSelectedAppUI()
-        rebuildButtons(installed: false)
     }
 
-    private func beginInstall() {
-        guard !isInstalling && !isCompleted else { return }
-        isInstalling = true
-        appPicker?.isEnabled = false
-        buttonRow.isHidden = true
-        statusLabel.isHidden = false
-        statusLabel.textColor = .secondaryLabelColor
-        statusLabel.stringValue = "Installing to Applications…"
-        spinner.startAnimation(nil)
-
+    private func triggerInstall() {
         let app = session.apps[selectedIndex]
-        let volumeURL = session.volumeURL
-        let dmgURL = session.dmgURL
-        let trashDMG = autoTrashDMG
+        onInstall(app)
+    }
+}
 
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let result = Self.installApp(
-                appURL: app.sourceURL,
-                volumeURL: volumeURL,
-                dmgURL: dmgURL,
-                trashDMG: trashDMG
-            )
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                self.isInstalling = false
-                self.spinner.stopAnimation(nil)
-                switch result {
-                case .success(let outcome):
-                    self.isCompleted = true
-                    self.installedAppURL = outcome.destinationURL
-                    self.statusLabel.textColor = .systemGreen
-                    self.statusLabel.stringValue = outcome.summary
-                    self.buttonRow.isHidden = false
-                    self.rebuildButtons(installed: true)
-                    self.scheduleAutoClose()
+/// Crisp native-style pill button for the centered DMG prompt.
+@MainActor
+private final class DMGActionPillButton: NSView {
+    var onClick: (() -> Void)?
 
-                case .failure(let err):
-                    self.appPicker?.isEnabled = true
-                    self.buttonRow.isHidden = false
-                    self.statusLabel.textColor = .systemOrange
-                    self.statusLabel.stringValue = err.localizedDescription
-                }
-            }
-        }
+    private let isPrimary: Bool
+    private let label = NSTextField(labelWithString: "")
+    private var isHovered = false
+    private var isPressed = false
+    private var tracking: NSTrackingArea?
+
+    init(title: String, isPrimary: Bool) {
+        self.isPrimary = isPrimary
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.cornerRadius = 15
+        layer?.borderWidth = isPrimary ? 0 : 1
+        translatesAutoresizingMaskIntoConstraints = false
+
+        label.stringValue = title
+        label.font = .systemFont(ofSize: 13, weight: isPrimary ? .semibold : .medium)
+        label.alignment = .center
+        label.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(label)
+
+        NSLayoutConstraint.activate([
+            heightAnchor.constraint(equalToConstant: 30),
+            label.centerXAnchor.constraint(equalTo: centerXAnchor),
+            label.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
+        refresh()
     }
 
-    private func scheduleAutoClose() {
-        autoCloseWork?.cancel()
-        let work = DispatchWorkItem { [weak self] in
-            self?.closePanel()
-        }
-        autoCloseWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(6), execute: work)
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
+
+    func setTitle(_ title: String) {
+        label.stringValue = title
     }
 
-    private struct InstallOutcome: Sendable {
-        var destinationURL: URL
-        var summary: String
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        let area = NSTrackingArea(
+            rect: bounds,
+            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+            owner: self,
+            userInfo: nil
+        )
+        addTrackingArea(area)
+        tracking = area
     }
 
-    private struct InstallError: LocalizedError {
-        let message: String
-        var errorDescription: String? { message }
+    override func resetCursorRects() {
+        addCursorRect(bounds, cursor: .pointingHand)
     }
 
-    private nonisolated static func installApp(
-        appURL: URL,
-        volumeURL: URL,
-        dmgURL: URL,
-        trashDMG: Bool
-    ) -> Result<InstallOutcome, InstallError> {
-        let fm = FileManager.default
-        let appsDir = URL(fileURLWithPath: "/Applications", isDirectory: true)
-        let destURL = appsDir.appendingPathComponent(appURL.lastPathComponent)
+    override func mouseEntered(with event: NSEvent) {
+        isHovered = true
+        refresh()
+    }
 
-        // Safely move any existing copy to Trash before copying the new bundle.
-        if fm.fileExists(atPath: destURL.path) {
-            do {
-                try fm.trashItem(at: destURL, resultingItemURL: nil)
-            } catch {
-                return .failure(
-                    InstallError(
-                        message: "Could not replace existing app (\(error.localizedDescription))."))
-            }
+    override func mouseExited(with event: NSEvent) {
+        isHovered = false
+        isPressed = false
+        refresh()
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        isPressed = true
+        refresh()
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        let inside = bounds.contains(convert(event.locationInWindow, from: nil))
+        isPressed = false
+        refresh()
+        if inside { onClick?() }
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        refresh()
+    }
+
+    private func refresh() {
+        let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        if isPrimary {
+            let base = NSColor.controlAccentColor
+            let alpha: CGFloat = isPressed ? 0.78 : (isHovered ? 0.92 : 1.0)
+            layer?.backgroundColor = base.withAlphaComponent(alpha).cgColor
+            label.textColor = .white
+        } else {
+            let bg = isDark
+                ? NSColor.white.withAlphaComponent(isPressed ? 0.22 : (isHovered ? 0.16 : 0.10))
+                : NSColor.black.withAlphaComponent(isPressed ? 0.16 : (isHovered ? 0.11 : 0.06))
+            let border = isDark
+                ? NSColor.white.withAlphaComponent(0.16)
+                : NSColor.black.withAlphaComponent(0.12)
+            layer?.backgroundColor = bg.cgColor
+            layer?.borderColor = border.cgColor
+            label.textColor = StatsInk.primary
         }
-
-        do {
-            try fm.copyItem(at: appURL, to: destURL)
-        } catch {
-            return .failure(
-                InstallError(message: "Install failed: \(error.localizedDescription)"))
-        }
-
-        // Eject the mounted DMG volume synchronously via hdiutil detach so the file lock releases
-        // cleanly before moving the DMG to Trash.
-        let detach = Process()
-        detach.executableURL = URL(fileURLWithPath: "/usr/bin/hdiutil")
-        detach.arguments = ["detach", volumeURL.path, "-quiet"]
-        detach.standardOutput = FileHandle.nullDevice
-        detach.standardError = FileHandle.nullDevice
-        try? detach.run()
-        detach.waitUntilExit()
-
-        var trashedDMG = false
-        if trashDMG, fm.fileExists(atPath: dmgURL.path) {
-            if (try? fm.trashItem(at: dmgURL, resultingItemURL: nil)) != nil {
-                trashedDMG = true
-            }
-        }
-
-        let summary =
-            trashedDMG
-            ? "Installed to Applications · DMG moved to Trash"
-            : "Installed to Applications · DMG ejected"
-        return .success(InstallOutcome(destinationURL: destURL, summary: summary))
     }
 }
