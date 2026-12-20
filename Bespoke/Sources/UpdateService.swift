@@ -79,7 +79,7 @@ final class UpdateService {
     private var observers: [UUID: () -> Void] = [:]
 
     var currentVersion: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.4"
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.4.1"
     }
 
     var feedbackURL: URL {
@@ -379,6 +379,18 @@ final class UpdateService {
 
     /// Bundled release notes shown immediately offline or before the first GitHub fetch completes.
     static let bundledFallbackReleases: [ReleaseNote] = [
+        ReleaseNote(
+            tagName: "v1.4.1",
+            version: "1.4.1",
+            title: "Bespoke 1.4.1",
+            publishedDate: nil,
+            body: """
+            ## Improvements
+            - Stats chart timeframe selections (Charge History, CPU, and Network Bandwidth) now persist across closing the popover, app relaunches, and restarts
+            """,
+            htmlURL: "https://github.com/\(repoOwner)/\(repoName)/releases/tag/v1.4.1",
+            downloadURL: nil
+        ),
         ReleaseNote(
             tagName: "v1.4",
             version: "1.4",

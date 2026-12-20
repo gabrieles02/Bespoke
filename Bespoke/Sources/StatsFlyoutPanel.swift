@@ -18,9 +18,9 @@ final class StatsFlyoutPanel {
     private var lastAnchorRectInScreen: NSRect = .zero
     private var lastMainPanelFrame: NSRect = .zero
 
-    // Persisted chart timeframes across hover transitions
-    private var batteryRange: BatteryChartRange = .twentyFourHours
-    private var networkRange: StatsChartRange = .oneMin
+    // Persisted chart timeframes across hover transitions, popover closes, and relaunches
+    private var batteryRange: BatteryChartRange = StatsChartPreferences.batteryRange()
+    private var networkRange: StatsChartRange = StatsChartPreferences.networkRange()
     private var isPointerInside = false
 
     private static let panelWidth: CGFloat = 324
@@ -239,6 +239,7 @@ final class StatsFlyoutPanel {
             guard let self, idx < ranges.count else { return }
             let nextRange = ranges[idx]
             self.batteryRange = nextRange
+            StatsChartPreferences.setBatteryRange(nextRange)
             applyBatteryChart(nextRange)
         }
         addToCard(StatsRowFactory.makeCardTitle("Charge History", trailing: picker), in: histCard)
@@ -610,6 +611,7 @@ final class StatsFlyoutPanel {
             guard let self, idx < ranges.count else { return }
             let nextRange = ranges[idx]
             self.networkRange = nextRange
+            StatsChartPreferences.setNetworkRange(nextRange)
             applyNetworkChart(nextRange)
         }
         addToCard(StatsRowFactory.makeCardTitle("Bandwidth", trailing: picker), in: bwCard)

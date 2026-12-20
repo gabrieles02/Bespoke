@@ -203,6 +203,7 @@ struct EdgeCases {
             "hoverActivationEnabled", "hoverActivationDelayMs",
             "externalBrightnessEnabled",
             "glideSpeed", "windowGestureConfig", "edgeSliderConfig", "statsConfig",
+            "statsCPUChartRange", "statsBatteryChartRange", "statsNetworkChartRange",
             "protectionIndicatorConfig", "toolsConfig",
             "autoCheckUpdates", "showChangelogAfterUpdate",
             "lastSeenAppVersion", "unseenFeatureSections", "unseenFeatureRows",
@@ -1122,6 +1123,26 @@ struct EdgeCases {
                 && TelemetryMath.autoPercentCeiling(for: [12, 28, 30]) == 40
                 && TelemetryMath.autoPercentCeiling(for: [10, 75, 80]) == 100,
             "L11 CPU chart auto-scaling prevents flat low-load sparklines")
+
+        resetDefaults()
+        expect(
+            StatsChartPreferences.cpuRange() == .fiveMin
+                && StatsChartPreferences.batteryRange() == .twentyFourHours
+                && StatsChartPreferences.networkRange() == .oneMin,
+            "L12a chart timeframes fall back to defaults when unset")
+        StatsChartPreferences.setCPURange(.fifteenMin)
+        StatsChartPreferences.setBatteryRange(.sixHours)
+        StatsChartPreferences.setNetworkRange(.fiveMin)
+        expect(
+            StatsChartPreferences.cpuRange() == .fifteenMin
+                && StatsChartPreferences.batteryRange() == .sixHours
+                && StatsChartPreferences.networkRange() == .fiveMin,
+            "L12b chart timeframes persist across popover closes and app relaunches")
+        UserDefaults.standard.set("15m", forKey: StatsChartPreferences.networkRangeKey)
+        expect(
+            StatsChartPreferences.networkRange() == .oneMin,
+            "L12c unsupported network timeframe falls back cleanly to 1m")
+        resetDefaults()
     }
 
     // MARK: - M: Version comparison & auto-update preference persistence.

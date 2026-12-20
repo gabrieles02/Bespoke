@@ -62,6 +62,49 @@ enum BatteryChartRange: String, CaseIterable, Sendable {
     }
 }
 
+/// Persists selected Stats chart timeframes in `UserDefaults` so closing/reopening the popover
+/// or relaunching Bespoke restores each chart's last chosen range.
+enum StatsChartPreferences {
+    static let cpuRangeKey = "statsCPUChartRange"
+    static let batteryRangeKey = "statsBatteryChartRange"
+    static let networkRangeKey = "statsNetworkChartRange"
+
+    static func cpuRange(from defaults: UserDefaults = .standard) -> StatsChartRange {
+        guard let raw = defaults.string(forKey: cpuRangeKey),
+            let parsed = StatsChartRange(rawValue: raw)
+        else { return .fiveMin }
+        return parsed
+    }
+
+    static func setCPURange(_ range: StatsChartRange, to defaults: UserDefaults = .standard) {
+        defaults.set(range.rawValue, forKey: cpuRangeKey)
+    }
+
+    static func batteryRange(from defaults: UserDefaults = .standard) -> BatteryChartRange {
+        guard let raw = defaults.string(forKey: batteryRangeKey),
+            let parsed = BatteryChartRange(rawValue: raw)
+        else { return .twentyFourHours }
+        return parsed
+    }
+
+    static func setBatteryRange(_ range: BatteryChartRange, to defaults: UserDefaults = .standard) {
+        defaults.set(range.rawValue, forKey: batteryRangeKey)
+    }
+
+    static func networkRange(from defaults: UserDefaults = .standard) -> StatsChartRange {
+        guard let raw = defaults.string(forKey: networkRangeKey),
+            let parsed = StatsChartRange(rawValue: raw),
+            parsed == .oneMin || parsed == .fiveMin
+        else { return .oneMin }
+        return parsed
+    }
+
+    static func setNetworkRange(_ range: StatsChartRange, to defaults: UserDefaults = .standard) {
+        let clamped: StatsChartRange = (range == .fiveMin) ? .fiveMin : .oneMin
+        defaults.set(clamped.rawValue, forKey: networkRangeKey)
+    }
+}
+
 // MARK: - Wi-Fi Signal Quality & Speed Test Models
 
 struct WiFiQuality: Equatable, Sendable {

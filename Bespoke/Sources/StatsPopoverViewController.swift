@@ -14,7 +14,7 @@ final class StatsPopoverViewController: NSViewController {
     private var config = StatsConfig()
     private var lastSnapshot = TelemetrySnapshot()
     private var lastRenderedAccessories: [BluetoothBattery]?
-    private var cpuRange: StatsChartRange = .fiveMin
+    private var cpuRange: StatsChartRange = StatsChartPreferences.cpuRange()
 
     private let stack = NSStackView()
     private var hoverSections: [StatsFlyoutSection: HoverSectionView] = [:]
@@ -28,7 +28,8 @@ final class StatsPopoverViewController: NSViewController {
     private let cpuSection = HoverSectionView(section: .cpu)
     private let cpuSummaryLabel = NSTextField(labelWithString: "0%")
     private let cpuRangePicker = TimeRangePillControl(
-        titles: StatsChartRange.allCases.map(\.label), selectedIndex: 1)
+        titles: StatsChartRange.allCases.map(\.label),
+        selectedIndex: StatsChartRange.allCases.firstIndex(of: StatsChartPreferences.cpuRange()) ?? 1)
     private let cpuSparkline = DualAreaSparklineView(
         primaryColor: StatsPalette.blue,
         secondaryColor: StatsPalette.coral,
@@ -425,7 +426,9 @@ final class StatsPopoverViewController: NSViewController {
         let ranges = StatsChartRange.allCases
         cpuRangePicker.onSelectIndex = { [weak self] idx in
             guard let self, idx < ranges.count else { return }
-            self.cpuRange = ranges[idx]
+            let nextRange = ranges[idx]
+            self.cpuRange = nextRange
+            StatsChartPreferences.setCPURange(nextRange)
             self.updateCPU(self.lastSnapshot.cpu)
         }
 
