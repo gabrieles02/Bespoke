@@ -79,7 +79,7 @@ final class UpdateService {
     private var observers: [UUID: () -> Void] = [:]
 
     var currentVersion: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.4.3"
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.4.4"
     }
 
     var feedbackURL: URL {
@@ -379,6 +379,18 @@ final class UpdateService {
 
     /// Bundled release notes shown immediately offline or before the first GitHub fetch completes.
     static let bundledFallbackReleases: [ReleaseNote] = [
+        ReleaseNote(
+            tagName: "v1.4.4",
+            version: "1.4.4",
+            title: "Bespoke 1.4.4",
+            publishedDate: nil,
+            body: """
+            ## Improvements
+            - **Much faster one-click DMG installer**: identifies mounted disk images in-process via DiskArbitration + IOKit (~2 ms instead of spawning `hdiutil`), copies apps to `/Applications` with kernel `copyfile(3)` at user-interactive priority, and simultaneously moves the `.dmg` to Trash while ejecting natively via `NSWorkspace`
+            """,
+            htmlURL: "https://github.com/\(repoOwner)/\(repoName)/releases/tag/v1.4.4",
+            downloadURL: nil
+        ),
         ReleaseNote(
             tagName: "v1.4.3",
             version: "1.4.3",

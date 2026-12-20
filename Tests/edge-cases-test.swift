@@ -1475,6 +1475,15 @@ struct EdgeCases {
                     forMountPoint: "/Volumes/USBStick", hdiutilPlistData: hdiData) == nil,
             "O10 DMGInspectionLogic matches mounted .dmg volumes and rejects non-DMG mounts")
 
+        let rawIOKitData = "/Users/example/Downloads/FastApp.dmg\0".data(using: .utf8)!
+        let rawISOData = "/Users/example/Downloads/Archive.iso".data(using: .utf8)!
+        expect(
+            DMGInspectionLogic.decodeIOKitImagePath(rawIOKitData) == "/Users/example/Downloads/FastApp.dmg"
+                && DMGInspectionLogic.decodeIOKitImagePath("/Users/example/Downloads/FastApp.dmg") == "/Users/example/Downloads/FastApp.dmg"
+                && DMGInspectionLogic.decodeIOKitImagePath(rawISOData) == nil
+                && DMGInspectionLogic.decodeIOKitImagePath(nil) == nil,
+            "O10b DMGInspectionLogic decodes in-process IOKit image-path Data/String and filters extensions")
+
         // O11: Dock spacer dictionary builder
         let regSpacer = DockSpacerLogic.tileDictionary(small: false)
         let smallSpacer = DockSpacerLogic.tileDictionary(small: true)

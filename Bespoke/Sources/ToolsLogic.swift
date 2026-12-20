@@ -221,6 +221,29 @@ enum DMGInspectionLogic {
 
     private static let supportedImageExtensions: Set<String> = ["dmg", "img", "sparseimage", "sparsebundle"]
 
+    /// Decodes the raw `image-path` IOKit property (`Data` UTF-8 bytes or `String`) and validates
+    /// that it points to a supported disk image file.
+    static func decodeIOKitImagePath(_ rawProperty: Any?) -> String? {
+        let rawPath: String?
+        if let str = rawProperty as? String {
+            rawPath = str
+        } else if let data = rawProperty as? Data {
+            rawPath = String(data: data, encoding: .utf8)
+        } else {
+            rawPath = nil
+        }
+        guard let trimmed = rawPath?.trimmingCharacters(in: CharacterSet(charactersIn: "\0\r\n ")),
+            !trimmed.isEmpty,
+            isSupportedDiskImagePath(trimmed)
+        else { return nil }
+        return trimmed
+    }
+
+    static func isSupportedDiskImagePath(_ path: String) -> Bool {
+        let ext = URL(fileURLWithPath: path).pathExtension.lowercased()
+        return supportedImageExtensions.contains(ext)
+    }
+
     /// Parses `hdiutil info -plist` XML/binary plist data and returns the backing `.dmg`
     /// image path for a specific mounted volume path, or `nil` if the volume is not a disk image.
     static func findBackingDMG(forMountPoint mountPoint: String, hdiutilPlistData data: Data) -> MountedDMG? {
@@ -235,8 +258,7 @@ enum DMGInspectionLogic {
             guard let imagePath = image["image-path"] as? String, !imagePath.isEmpty else {
                 continue
             }
-            let ext = URL(fileURLWithPath: imagePath).pathExtension.lowercased()
-            guard supportedImageExtensions.contains(ext) else { continue }
+            guard isSupportedDiskImagePath(imagePath) else { continue }
 
             guard let entities = image["system-entities"] as? [[String: Any]] else { continue }
             for entity in entities {
