@@ -376,6 +376,11 @@ final class UnifiedEventTap: @unchecked Sendable {
             CGEventType.leftMouseDragged.rawValue,
             CGEventType.rightMouseDragged.rawValue,
             CGEventType.otherMouseDragged.rawValue:
+            if let edge = edgeSliderReg,
+                (edge.mask & (1 << type.rawValue)) != 0
+            {
+                if edge.handler(type, event) == .swallow { return nil }
+            }
             if let hover = hoverReg {
                 _ = hover.handler(type, event)
             }

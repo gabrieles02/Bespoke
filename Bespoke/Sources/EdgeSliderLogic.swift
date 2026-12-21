@@ -92,6 +92,7 @@ struct EdgeSliderOutput: Equatable, Sendable {
     var steps: [EdgeSliderStep] = []
     var isEngaged: Bool = false
     var engagedSide: EdgeSliderSide? = nil
+    var isCandidate: Bool = false
 }
 
 /// Deterministic accidental-touch & palm-rejection state machine for trackpad edge sliders.
@@ -249,7 +250,7 @@ final class EdgeSliderStateMachine: @unchecked Sendable {
             }
 
             state = .candidate(cand)
-            return EdgeSliderOutput()
+            return EdgeSliderOutput(isCandidate: true)
 
         case .active(var act):
             guard touch.id == act.fingerID else {
@@ -336,7 +337,7 @@ final class EdgeSliderStateMachine: @unchecked Sendable {
                 startTime: timestamp,
                 maxHorizontalDrift: 0
             ))
-        return EdgeSliderOutput()
+        return EdgeSliderOutput(isCandidate: true)
     }
 
     private func isPalmOrThumb(_ touch: TouchContact) -> Bool {

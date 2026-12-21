@@ -3,15 +3,6 @@ import Carbon.HIToolbox
 import CoreGraphics
 import QuartzCore
 
-@_silgen_name("CGSMainConnectionID")
-private func cleaningCGSMainConnectionID() -> UInt32
-
-@_silgen_name("CGSSetConnectionProperty")
-@discardableResult
-private func cleaningCGSSetConnectionProperty(
-    _ cid: UInt32, _ targetCID: UInt32, _ key: CFString, _ value: CFTypeRef
-) -> CGError
-
 private let cleaningEventMask: CGEventMask = {
     let types: [UInt32] = [
         CGEventType.keyDown.rawValue,
@@ -105,7 +96,6 @@ final class CleaningModeController {
     private var screenObserver: NSObjectProtocol?
     private var progressExpireWork: DispatchWorkItem?
     private var cursorHidden = false
-    private var bgCursorConfigured = false
     private var observers: [UUID: () -> Void] = [:]
 
     private(set) var isActive: Bool = false
@@ -292,12 +282,7 @@ final class CleaningModeController {
     private func setCursorHidden(_ hide: Bool) {
         guard hide != cursorHidden else { return }
         if hide {
-            if !bgCursorConfigured {
-                let cid = cleaningCGSMainConnectionID()
-                _ = cleaningCGSSetConnectionProperty(
-                    cid, cid, "SetsCursorInBackground" as CFString, kCFBooleanTrue)
-                bgCursorConfigured = true
-            }
+            CursorControl.enableBackgroundCursorAccess()
             CGDisplayHideCursor(kCGNullDirectDisplay)
             cursorHidden = true
         } else {

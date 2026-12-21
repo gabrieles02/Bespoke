@@ -79,7 +79,7 @@ final class UpdateService {
     private var observers: [UUID: () -> Void] = [:]
 
     var currentVersion: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.4.4"
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.4.5"
     }
 
     var feedbackURL: URL {
@@ -379,6 +379,19 @@ final class UpdateService {
 
     /// Bundled release notes shown immediately offline or before the first GitHub fetch completes.
     static let bundledFallbackReleases: [ReleaseNote] = [
+        ReleaseNote(
+            tagName: "v1.4.5",
+            version: "1.4.5",
+            title: "Bespoke 1.4.5",
+            publishedDate: nil,
+            body: """
+            ## Improvements
+            - **Locked cursor during trackpad edge sliders**: when sliding along the left or right trackpad edge to adjust brightness or volume, the cursor now stays anchored in place instead of moving up and down with your finger, and resumes with zero lag on lift
+            - **Custom Retina `.dmg` installer window**: redesigned the disk image installer with Liquid Glass icon bays, a teal-to-coral spectral fan, a playful loop-de-loop arrow, and a custom volume icon
+            """,
+            htmlURL: "https://github.com/\(repoOwner)/\(repoName)/releases/tag/v1.4.5",
+            downloadURL: nil
+        ),
         ReleaseNote(
             tagName: "v1.4.4",
             version: "1.4.4",

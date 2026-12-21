@@ -989,15 +989,17 @@ struct EdgeCases {
         expect(!cornerOut.isEngaged, "K4 bottom-corner touch is rejected")
 
         sm.reset()
-        _ = sm.process(frame: TouchFrame(timestamp: 5.0, contacts: [contact(x: 0.03, y: 0.4)]), secondsSinceKeystroke: 5.0, config: cfg)
+        let candStart = sm.process(frame: TouchFrame(timestamp: 5.0, contacts: [contact(x: 0.03, y: 0.4)]), secondsSinceKeystroke: 5.0, config: cfg)
+        expect(candStart.isCandidate && !candStart.isEngaged, "K5a edge touch enters candidate state for cursor anchor snapshot")
         let driftOut = sm.process(frame: TouchFrame(timestamp: 5.08, contacts: [contact(x: 0.12, y: 0.48)]), secondsSinceKeystroke: 5.0, config: cfg)
-        expect(!driftOut.isEngaged, "K5 inward horizontal drift yields immediately to pointer")
+        expect(!driftOut.isEngaged && !driftOut.isCandidate, "K5 inward horizontal drift yields immediately to pointer")
 
         sm.reset()
-        _ = sm.process(frame: TouchFrame(timestamp: 6.0, contacts: [contact(x: 0.03, y: 0.30)]), secondsSinceKeystroke: 5.0, config: cfg)
+        let candLeft = sm.process(frame: TouchFrame(timestamp: 6.0, contacts: [contact(x: 0.03, y: 0.30)]), secondsSinceKeystroke: 5.0, config: cfg)
+        expect(candLeft.isCandidate && !candLeft.isEngaged, "K6a left-edge touch enters candidate before locking")
         let engage = sm.process(frame: TouchFrame(timestamp: 6.08, contacts: [contact(x: 0.035, y: 0.36)]), secondsSinceKeystroke: 5.0, config: cfg)
         expect(
-            engage.isEngaged && engage.steps == [EdgeSliderStep(function: .brightness, isUp: true)],
+            engage.isEngaged && !engage.isCandidate && engage.steps == [EdgeSliderStep(function: .brightness, isUp: true)],
             "K6 deliberate left-edge slide up engages brightness up")
         let cont = sm.process(frame: TouchFrame(timestamp: 6.14, contacts: [contact(x: 0.035, y: 0.42)]), secondsSinceKeystroke: 5.0, config: cfg)
         expect(

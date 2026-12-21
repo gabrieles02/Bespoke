@@ -9,6 +9,36 @@ private func _AXUIElementGetWindowShared(
     _ element: AXUIElement, _ windowID: UnsafeMutablePointer<CGWindowID>
 ) -> AXError
 
+@_silgen_name("CGSMainConnectionID")
+private func cgsMainConnectionIDShared() -> UInt32
+
+@_silgen_name("CGSSetConnectionProperty")
+@discardableResult
+private func cgsSetConnectionPropertyShared(
+    _ cid: UInt32, _ targetCID: UInt32, _ key: CFString, _ value: CFTypeRef
+) -> CGError
+
+// MARK: - Background Cursor Access
+
+/// Allows an `.accessory` (background) app to hide or disassociate the hardware cursor
+/// via CoreGraphics without stealing foreground focus from the active application.
+enum CursorControl {
+    private static let lock = UnfairLock()
+    private nonisolated(unsafe) static var configured = false
+
+    nonisolated static func enableBackgroundCursorAccess() {
+        let shouldSet: Bool = lock.withLock {
+            guard !configured else { return false }
+            configured = true
+            return true
+        }
+        guard shouldSet else { return }
+        let cid = cgsMainConnectionIDShared()
+        _ = cgsSetConnectionPropertyShared(
+            cid, cid, "SetsCursorInBackground" as CFString, kCFBooleanTrue)
+    }
+}
+
 // MARK: - Fast Non-Allocating Lock (`OSAllocatedUnfairLock`)
 
 /// Low-overhead, exclusivity-safe lock for real-time input, event-tap, and 120 Hz multitouch hot paths.
