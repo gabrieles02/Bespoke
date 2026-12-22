@@ -79,7 +79,7 @@ final class UpdateService {
     private var observers: [UUID: () -> Void] = [:]
 
     var currentVersion: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.4.5"
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.4.6"
     }
 
     var feedbackURL: URL {
@@ -379,6 +379,19 @@ final class UpdateService {
 
     /// Bundled release notes shown immediately offline or before the first GitHub fetch completes.
     static let bundledFallbackReleases: [ReleaseNote] = [
+        ReleaseNote(
+            tagName: "v1.4.6",
+            version: "1.4.6",
+            title: "Bespoke 1.4.6",
+            publishedDate: nil,
+            body: """
+            ## Improvements
+            - **Native macOS battery icon geometry & styling**: matched the menu bar battery pill to macOS's exact `23×12 pt` proportions (fixed width even at `100%`), optically centered SF Pro Rounded digits, vector charging bolt, and native `#FDD600` Low Power Mode fill
+            - **Visual charging icon picker**: choose between **Native** (`74⚡` pill) and **Stacked** (`1:12` / `74%` with subtle pulsing dots while calculating and `||` when charging is paused) directly inside **Menu Bar → Appearance**
+            """,
+            htmlURL: "https://github.com/\(repoOwner)/\(repoName)/releases/tag/v1.4.6",
+            downloadURL: nil
+        ),
         ReleaseNote(
             tagName: "v1.4.5",
             version: "1.4.5",

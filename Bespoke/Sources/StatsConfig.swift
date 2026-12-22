@@ -39,7 +39,6 @@ struct StatsConfig: Equatable, Codable, Sendable {
     /// Disabled by default so Bespoke makes zero internet calls unless enabled (or auto-update checks are on).
     var enableOnlineNetworkTools: Bool = false
     var showChargingTimeInBar: Bool = true
-    var showPausedIndicatorInBar: Bool = true
 
     init() {}
 
@@ -55,6 +54,5 @@ struct StatsConfig: Equatable, Codable, Sendable {
         showNetwork = try c.decodeIfPresent(Bool.self, forKey: .showNetwork) ?? true
         enableOnlineNetworkTools = try c.decodeIfPresent(Bool.self, forKey: .enableOnlineNetworkTools) ?? false
         showChargingTimeInBar = try c.decodeIfPresent(Bool.self, forKey: .showChargingTimeInBar) ?? true
-        showPausedIndicatorInBar = try c.decodeIfPresent(Bool.self, forKey: .showPausedIndicatorInBar) ?? true
     }
 }

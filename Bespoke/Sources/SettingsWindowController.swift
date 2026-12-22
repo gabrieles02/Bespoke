@@ -537,7 +537,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         glyph.imageScaling = .scaleProportionallyDown
         glyph.translatesAutoresizingMaskIntoConstraints = false
 
-        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.4.5"
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.4.6"
         let nameLbl = NSTextField(labelWithString: "Bespoke")
         nameLbl.font = .systemFont(ofSize: 13, weight: .medium)
         nameLbl.textColor = .labelColor
@@ -1224,33 +1224,39 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         ])
         let modes = MenuBarIconMode.allCases
         picker.select(index: modes.firstIndex(of: cfg.menuBarMode) ?? 0)
-        picker.onSelect = { [weak self] idx in
+        picker.onSelect = { [weak self, weak barCard, weak page] idx in
             guard let self, idx < modes.count else { return }
+            let selected = modes[idx]
             var next = self.store.statsConfig
-            next.menuBarMode = modes[idx]
+            next.menuBarMode = selected
             self.store.setStatsConfig(next)
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.18
+                ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                ctx.allowsImplicitAnimation = true
+                barCard?.setSubrowsCollapsed(selected != .battery)
+                page?.layoutSubtreeIfNeeded()
+            }
         }
         barCard.addRow(picker)
 
-        let pauseRow = SettingsToggleRow(title: "Charge-limit pause icon")
-        pauseRow.isOn = cfg.showPausedIndicatorInBar
-        pauseRow.onToggle = { [weak self] on in
+        let chargingPicker = SettingsCardPicker(
+            options: [
+                .init(title: "Native", glyphImage: BatteryBarGlyph.previewNativeCharging()),
+                .init(title: "Stacked", glyphImage: BatteryBarGlyph.previewStackedCharging()),
+            ],
+            header: "Charging icon",
+            glyphSize: NSSize(width: 44, height: 28)
+        )
+        chargingPicker.select(index: cfg.showChargingTimeInBar ? 1 : 0)
+        chargingPicker.onSelect = { [weak self] idx in
             guard let self else { return }
             var next = self.store.statsConfig
-            next.showPausedIndicatorInBar = on
+            next.showChargingTimeInBar = (idx == 1)
             self.store.setStatsConfig(next)
         }
-        barCard.addRow(pauseRow)
-
-        let timeRow = SettingsToggleRow(title: "Charging time")
-        timeRow.isOn = cfg.showChargingTimeInBar
-        timeRow.onToggle = { [weak self] on in
-            guard let self else { return }
-            var next = self.store.statsConfig
-            next.showChargingTimeInBar = on
-            self.store.setStatsConfig(next)
-        }
-        barCard.addRow(timeRow)
+        barCard.addRow(chargingPicker)
+        barCard.setSubrowsCollapsed(cfg.menuBarMode != .battery)
         addCard(barCard, to: page)
 
         if ProtectionIndicatorController.isFeatureSupported {

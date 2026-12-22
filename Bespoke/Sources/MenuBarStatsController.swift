@@ -1,4 +1,5 @@
 import AppKit
+import CoreText
 
 /// Owns Bespoke's compact single menu bar status item (Battery pill / paused `||` / charging time,
 /// or minimal Bespoke icon, or hidden) and toggles the unified translucent System Stats
@@ -25,18 +26,21 @@ final class MenuBarStatsController: NSObject {
     private var isMouseInsideFlyout = false
     private var hoveredSection: StatsFlyoutSection?
     private var lastRenderKey: StatusItemRenderKey?
+    private var calculatingPulseTimer: Timer?
+    private var calculatingPulsePhase: Int = 0
 
     private struct StatusItemRenderKey: Equatable {
         var mode: MenuBarIconMode
         var isPresent: Bool
         var percent: Int
+        var externalConnected: Bool
         var isCharging: Bool
         var isChargingPaused: Bool
         var isLowPowerMode: Bool
         var shortTimeToFull: String?
         var formattedRemaining: String?
         var showChargingTimeInBar: Bool
-        var showPausedIndicatorInBar: Bool
+        var pulsePhase: Int
     }
 
     init(store: SettingsStore, onOpenSettings: @escaping () -> Void) {
@@ -69,6 +73,7 @@ final class MenuBarStatsController: NSObject {
         flyout?.applyConfig(config)
 
         if config.menuBarMode == .hidden {
+            stopCalculatingPulse()
             closeDashboard()
             if let statusItem {
                 NSStatusBar.system.removeStatusItem(statusItem)
@@ -92,6 +97,7 @@ final class MenuBarStatsController: NSObject {
     }
 
     func stop() {
+        stopCalculatingPulse()
         closeDashboard()
         SystemTelemetry.shared.stop()
         if let statusItem {
@@ -367,22 +373,61 @@ final class MenuBarStatsController: NSObject {
 
     // MARK: - Menu Bar Battery / Icon Renderer (Deduplicated to Avoid Redundant CG/WindowServer Churn)
 
+    private func startCalculatingPulseIfNeeded() {
+        guard calculatingPulseTimer == nil else { return }
+        calculatingPulsePhase = 0
+        let timer = Timer(timeInterval: 0.28, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.calculatingPulsePhase = (self.calculatingPulsePhase + 1) % 6
+                self.renderStatusItem(battery: SystemTelemetry.shared.latest.battery)
+            }
+        }
+        timer.tolerance = 0.06
+        RunLoop.main.add(timer, forMode: .common)
+        calculatingPulseTimer = timer
+    }
+
+    private func stopCalculatingPulse() {
+        calculatingPulseTimer?.invalidate()
+        calculatingPulseTimer = nil
+        calculatingPulsePhase = 0
+    }
+
     private func renderStatusItem(battery: BatterySnapshot) {
         guard let button = statusItem?.button else { return }
         let config = store.statsConfig
-        if config.menuBarMode == .hidden { return }
+        if config.menuBarMode == .hidden {
+            stopCalculatingPulse()
+            return
+        }
+
+        let isCalculatingStacked =
+            config.menuBarMode == .battery
+            && battery.isPresent
+            && battery.isCharging
+            && !battery.isChargingPaused
+            && config.showChargingTimeInBar
+            && battery.shortTimeToFull == nil
+
+        if isCalculatingStacked {
+            startCalculatingPulseIfNeeded()
+        } else {
+            stopCalculatingPulse()
+        }
 
         let key = StatusItemRenderKey(
             mode: config.menuBarMode,
             isPresent: battery.isPresent,
             percent: battery.percent,
+            externalConnected: battery.externalConnected,
             isCharging: battery.isCharging,
             isChargingPaused: battery.isChargingPaused,
             isLowPowerMode: battery.isLowPowerMode,
             shortTimeToFull: config.showChargingTimeInBar ? battery.shortTimeToFull : nil,
             formattedRemaining: battery.formattedRemaining,
             showChargingTimeInBar: config.showChargingTimeInBar,
-            showPausedIndicatorInBar: config.showPausedIndicatorInBar
+            pulsePhase: isCalculatingStacked ? calculatingPulsePhase : 0
         )
         guard key != lastRenderKey else { return }
         lastRenderKey = key
@@ -407,44 +452,73 @@ final class MenuBarStatsController: NSObject {
                 button.toolTip = "AC Power\(lpmSuffix)"
                 return
             }
-            if battery.isChargingPaused && config.showPausedIndicatorInBar {
+            if config.showChargingTimeInBar && battery.isChargingPaused {
                 button.image = BatteryBarGlyph.pausedStacked(
                     percent: battery.percent, lowPowerMode: lpm)
                 button.toolTip = "Charging paused (\(battery.percent)%)\(lpmSuffix)"
-            } else if battery.isCharging && config.showChargingTimeInBar {
+            } else if config.showChargingTimeInBar && battery.isCharging {
                 button.image = BatteryBarGlyph.chargingStacked(
                     percent: battery.percent,
                     timeToFull: battery.shortTimeToFull,
-                    lowPowerMode: lpm)
+                    lowPowerMode: lpm,
+                    pulsePhase: calculatingPulsePhase)
                 let rem = battery.formattedRemaining ?? "Calculating…"
                 button.toolTip = "Charging \(battery.percent)% (\(rem))\(lpmSuffix)"
             } else {
+                let showBolt = battery.isCharging || battery.externalConnected
                 button.image = BatteryBarGlyph.filledPill(
-                    percent: battery.percent, lowPowerMode: lpm)
-                button.toolTip = "Battery \(battery.percent)%\(lpmSuffix)"
+                    percent: battery.percent,
+                    chargingBolt: showBolt,
+                    lowPowerMode: lpm)
+                if battery.isCharging {
+                    let rem = battery.formattedRemaining ?? "Calculating…"
+                    button.toolTip = "Charging \(battery.percent)% (\(rem))\(lpmSuffix)"
+                } else if battery.isChargingPaused {
+                    button.toolTip = "Charging paused (\(battery.percent)%)\(lpmSuffix)"
+                } else if battery.externalConnected {
+                    button.toolTip = "Fully Charged (\(battery.percent)%)\(lpmSuffix)"
+                } else {
+                    button.toolTip = "Battery \(battery.percent)%\(lpmSuffix)"
+                }
             }
         }
     }
 }
 
-/// Pure CoreGraphics menu bar battery glyph renderer:
-/// - Normal: monochrome template images (`isTemplate = true`).
-/// - Low Power Mode: adaptive yellow accent so Low Power Mode is visible at a glance in both dark and light menu bars.
+/// Pure CoreGraphics menu bar battery glyph renderer matching native macOS 23×12 pt geometry:
+/// - Normal: monochrome template image (`isTemplate = true`).
+/// - Low Power Mode: native macOS `#FDD600` yellow fill (with dark digits on light menu bars).
 enum BatteryBarGlyph {
     private static func isDarkMenuBar() -> Bool {
         NSAppearance.currentDrawing().bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
     }
 
-    private static func lowPowerYellow(isDark: Bool) -> NSColor {
+    private static func nativeLowPowerYellow(isDark: Bool) -> NSColor {
         isDark
-            ? NSColor(srgbRed: 1.00, green: 0.816, blue: 0.078, alpha: 1.0)  // #FFD014
-            : NSColor(srgbRed: 0.831, green: 0.541, blue: 0.000, alpha: 1.0)  // #D48A00
+            ? NSColor(srgbRed: 0.992, green: 0.839, blue: 0.000, alpha: 1.0)  // #FDD600 native macOS
+            : NSColor(srgbRed: 0.955, green: 0.765, blue: 0.000, alpha: 1.0)
+    }
+
+    private static func stackedLowPowerYellow(isDark: Bool) -> NSColor {
+        isDark
+            ? NSColor(srgbRed: 0.992, green: 0.839, blue: 0.000, alpha: 1.0)
+            : NSColor(srgbRed: 0.831, green: 0.541, blue: 0.000, alpha: 1.0)
     }
 
     private static func menuBarInk(isDark: Bool) -> NSColor {
         isDark
             ? NSColor.white.withAlphaComponent(0.95)
             : NSColor.black.withAlphaComponent(0.88)
+    }
+
+    private static func roundedSystemFont(size: CGFloat, weight: NSFont.Weight) -> NSFont {
+        let base = NSFont.systemFont(ofSize: size, weight: weight)
+        if let desc = base.fontDescriptor.withDesign(.rounded),
+            let f = NSFont(descriptor: desc, size: size)
+        {
+            return f
+        }
+        return base
     }
 
     /// Half-rounded battery terminal cap (flat left edge, rounded right corners).
@@ -469,77 +543,202 @@ enum BatteryBarGlyph {
         return path
     }
 
-    static func filledPill(percent: Int, lowPowerMode: Bool = false) -> NSImage {
+    /// Crisp Apple-proportioned lightning bolt path normalized into `rect` (non-flipped, Y up).
+    private static func boltPath(in rect: CGRect) -> CGPath {
+        let pts: [(CGFloat, CGFloat)] = [
+            (0.64, 1.00),
+            (0.02, 0.42),
+            (0.45, 0.42),
+            (0.35, 0.00),
+            (0.98, 0.58),
+            (0.55, 0.58),
+        ]
+        let p = CGMutablePath()
+        for (i, (nx, ny)) in pts.enumerated() {
+            let pt = CGPoint(x: rect.minX + nx * rect.width, y: rect.minY + ny * rect.height)
+            if i == 0 { p.move(to: pt) } else { p.addLine(to: pt) }
+        }
+        p.closeSubpath()
+        return p
+    }
+
+    /// Draws `text` mathematically centered inside `rect` using its exact CoreText glyph ink bounds.
+    private static func drawCenteredText(
+        _ text: String,
+        font: NSFont,
+        kern: CGFloat = 0,
+        color: NSColor,
+        in rect: CGRect,
+        yOffset: CGFloat = 0,
+        ctx: CGContext
+    ) {
+        let attr = NSAttributedString(
+            string: text,
+            attributes: [
+                .font: font,
+                .foregroundColor: color,
+                .kern: kern,
+            ]
+        )
+        let line = CTLineCreateWithAttributedString(attr)
+        let glyphBounds = CTLineGetBoundsWithOptions(line, .useGlyphPathBounds)
+        ctx.textMatrix = .identity
+        ctx.textPosition = CGPoint(
+            x: rect.midX - glyphBounds.midX,
+            y: rect.midY + yOffset - glyphBounds.midY
+        )
+        CTLineDraw(line, ctx)
+    }
+
+    static func filledPill(
+        percent: Int, chargingBolt: Bool = false, lowPowerMode: Bool = false
+    ) -> NSImage {
         let clamped = max(0, min(100, percent))
-        let bodyWidth: CGFloat = clamped == 100 ? 28.6 : 23.6
+        // Exact native macOS menu bar battery geometry (fixed width even at 100%).
+        let bodyWidth: CGFloat = 23.0
+        let bodyHeight: CGFloat = 12.0
+        let cornerRadius: CGFloat = 3.8
         let capGap: CGFloat = 1.0
-        let capWidth: CGFloat = 1.9
-        let totalWidth: CGFloat = ceil(0.7 + bodyWidth + capGap + capWidth + 0.8)
-        let height: CGFloat = 14
-        let size = NSSize(width: totalWidth, height: height)
+        let capWidth: CGFloat = 1.5
+        let capHeight: CGFloat = 4.0
+        let totalWidth: CGFloat = 26.0
+        let canvasHeight: CGFloat = 14.0
+        let size = NSSize(width: totalWidth, height: canvasHeight)
 
         let image = NSImage(size: size, flipped: false) { _ in
             guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
-            let bodyRect = CGRect(x: 0.7, y: 0.7, width: bodyWidth, height: height - 1.4)
-            let radius: CGFloat = 3.4
+            ctx.setShouldAntialias(true)
+            ctx.setAllowsAntialiasing(true)
+            ctx.setShouldSubpixelPositionFonts(true)
+
+            let bodyRect = CGRect(
+                x: 0.0,
+                y: (canvasHeight - bodyHeight) * 0.5,
+                width: bodyWidth,
+                height: bodyHeight
+            )
             let bodyPath = CGPath(
-                roundedRect: bodyRect, cornerWidth: radius, cornerHeight: radius, transform: nil)
+                roundedRect: bodyRect,
+                cornerWidth: cornerRadius,
+                cornerHeight: cornerRadius,
+                transform: nil
+            )
             let capRect = CGRect(
                 x: bodyRect.maxX + capGap,
-                y: bodyRect.midY - 2.4,
+                y: bodyRect.midY - capHeight * 0.5,
                 width: capWidth,
-                height: 4.8
+                height: capHeight
             )
             let capPath = rightCapPath(in: capRect)
+            let text = "\(clamped)"
+            let is100 = clamped == 100
             let fillWidth = bodyRect.width * CGFloat(clamped) / 100.0
-            let text = "\(clamped)" as NSString
+
+            let fontSize: CGFloat
+            let kern: CGFloat
+            let opticalYShift: CGFloat
+            if chargingBolt {
+                fontSize = is100 ? 8.9 : 9.6
+                kern = is100 ? -0.35 : -0.15
+                opticalYShift = 0.0
+            } else {
+                fontSize = is100 ? 10.2 : 10.4
+                kern = is100 ? -0.30 : -0.15
+                // +0.35 pt optical lift matches native macOS topGap=4px / botGap=5px identically.
+                opticalYShift = 0.35
+            }
+            let font = roundedSystemFont(size: fontSize, weight: .medium)
+
+            func drawInterior(color: NSColor) {
+                let attr = NSAttributedString(
+                    string: text,
+                    attributes: [
+                        .font: font,
+                        .foregroundColor: color,
+                        .kern: kern,
+                    ]
+                )
+                let line = CTLineCreateWithAttributedString(attr)
+                let gb = CTLineGetBoundsWithOptions(line, .useGlyphPathBounds)
+                let targetMidY = bodyRect.midY + opticalYShift
+
+                if chargingBolt {
+                    let boltH = gb.height * 1.02
+                    let boltW = boltH * 0.66
+                    let boltGap: CGFloat = is100 ? 0.75 : 1.0
+                    let totalW = gb.width + boltGap + boltW
+                    let startX = bodyRect.midX - totalW * 0.5
+
+                    ctx.textMatrix = .identity
+                    ctx.textPosition = CGPoint(x: startX - gb.minX, y: targetMidY - gb.midY)
+                    CTLineDraw(line, ctx)
+
+                    let bRect = CGRect(
+                        x: startX + gb.width + boltGap,
+                        y: targetMidY - boltH * 0.5,
+                        width: boltW,
+                        height: boltH
+                    )
+                    ctx.setFillColor(color.cgColor)
+                    ctx.addPath(boltPath(in: bRect))
+                    ctx.fillPath()
+                } else {
+                    ctx.textMatrix = .identity
+                    ctx.textPosition = CGPoint(x: bodyRect.midX - gb.midX, y: targetMidY - gb.midY)
+                    CTLineDraw(line, ctx)
+                }
+            }
 
             if lowPowerMode {
                 let isDark = isDarkMenuBar()
-                let yellow = lowPowerYellow(isDark: isDark)
-                let neutralFill = isDark
-                    ? NSColor.white.withAlphaComponent(0.30)
-                    : NSColor.black.withAlphaComponent(0.20)
-                let digitColor = menuBarInk(isDark: isDark)
+                let yellow = nativeLowPowerYellow(isDark: isDark)
+                let trackColor = isDark
+                    ? NSColor.white.withAlphaComponent(0.36)
+                    : NSColor.black.withAlphaComponent(0.22)
+                let capColor = isDark
+                    ? NSColor.white.withAlphaComponent(0.54)
+                    : NSColor.black.withAlphaComponent(0.42)
 
-                // Calm monochrome charge-level bar inside the battery body
-                ctx.saveGState()
-                ctx.addPath(bodyPath)
-                ctx.clip()
-                ctx.setFillColor(neutralFill.cgColor)
-                ctx.fill(
-                    CGRect(
-                        x: bodyRect.minX, y: bodyRect.minY,
-                        width: fillWidth, height: bodyRect.height))
-                ctx.restoreGState()
+                if isDark {
+                    ctx.beginTransparencyLayer(auxiliaryInfo: nil)
+                    ctx.saveGState()
+                    ctx.addPath(bodyPath)
+                    ctx.clip()
+                    ctx.setFillColor(trackColor.cgColor)
+                    ctx.fill(bodyRect)
+                    ctx.setFillColor(yellow.cgColor)
+                    ctx.fill(
+                        CGRect(
+                            x: bodyRect.minX, y: bodyRect.minY,
+                            width: fillWidth, height: bodyRect.height))
+                    ctx.restoreGState()
 
-                // Crisp yellow battery outline + right terminal cap
-                ctx.setStrokeColor(yellow.cgColor)
-                ctx.setLineWidth(1.3)
-                ctx.addPath(bodyPath)
-                ctx.strokePath()
+                    ctx.setBlendMode(.destinationOut)
+                    drawInterior(color: .black)
+                    ctx.endTransparencyLayer()
+                } else {
+                    ctx.saveGState()
+                    ctx.addPath(bodyPath)
+                    ctx.clip()
+                    ctx.setFillColor(trackColor.cgColor)
+                    ctx.fill(bodyRect)
+                    ctx.setFillColor(yellow.cgColor)
+                    ctx.fill(
+                        CGRect(
+                            x: bodyRect.minX, y: bodyRect.minY,
+                            width: fillWidth, height: bodyRect.height))
+                    ctx.restoreGState()
 
-                ctx.setFillColor(yellow.withAlphaComponent(0.95).cgColor)
+                    drawInterior(color: NSColor.black.withAlphaComponent(0.86))
+                }
+
+                ctx.setFillColor(capColor.cgColor)
                 ctx.addPath(capPath)
                 ctx.fillPath()
-
-                // Crisp monochrome percentage digits centered inside the battery chamber
-                let font = NSFont.monospacedDigitSystemFont(
-                    ofSize: clamped == 100 ? 9.0 : 9.8, weight: .bold)
-                let attrs: [NSAttributedString.Key: Any] = [
-                    .font: font,
-                    .foregroundColor: digitColor,
-                ]
-                let textSize = text.size(withAttributes: attrs)
-                let textPoint = NSPoint(
-                    x: bodyRect.midX - textSize.width * 0.5,
-                    y: bodyRect.midY - textSize.height * 0.5 - 0.5
-                )
-                text.draw(at: textPoint, withAttributes: attrs)
                 return true
             }
 
-            // Normal mode: monochrome filled battery silhouette with punched-out percentage + right cap
+            // Normal mode: monochrome template silhouette with punched-out digits (+ optional bolt)
             ctx.beginTransparencyLayer(auxiliaryInfo: nil)
             ctx.saveGState()
             ctx.addPath(bodyPath)
@@ -556,21 +755,10 @@ enum BatteryBarGlyph {
             ctx.restoreGState()
 
             ctx.setBlendMode(.destinationOut)
-            let font = NSFont.monospacedDigitSystemFont(
-                ofSize: clamped == 100 ? 9.2 : 10.2, weight: .heavy)
-            let attrs: [NSAttributedString.Key: Any] = [
-                .font: font,
-                .foregroundColor: NSColor.black,
-            ]
-            let textSize = text.size(withAttributes: attrs)
-            let textPoint = NSPoint(
-                x: bodyRect.midX - textSize.width * 0.5,
-                y: bodyRect.midY - textSize.height * 0.5 - 0.5
-            )
-            text.draw(at: textPoint, withAttributes: attrs)
+            drawInterior(color: .black)
             ctx.endTransparencyLayer()
 
-            ctx.setFillColor(NSColor.black.withAlphaComponent(clamped >= 99 ? 0.92 : 0.45).cgColor)
+            ctx.setFillColor(NSColor.black.withAlphaComponent(0.52).cgColor)
             ctx.addPath(capPath)
             ctx.fillPath()
             return true
@@ -581,89 +769,128 @@ enum BatteryBarGlyph {
 
     static func pausedStacked(percent: Int, lowPowerMode: Bool = false) -> NSImage {
         let clamped = max(0, min(100, percent))
-        let text = "\(clamped)%" as NSString
+        let text = "\(clamped)%"
         let font = NSFont.monospacedDigitSystemFont(ofSize: 9.0, weight: .bold)
-        let measureSize = text.size(withAttributes: [.font: font])
-        let width = max(22, ceil(measureSize.width) + 2)
-        let size = NSSize(width: width, height: 20)
+        let measureSize = (text as NSString).size(withAttributes: [.font: font])
+        let width = max(24, ceil(measureSize.width) + 2)
+        let height: CGFloat = 20
+        let size = NSSize(width: width, height: height)
 
         let image = NSImage(size: size, flipped: false) { rect in
             guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
             let isDark = isDarkMenuBar()
             let barColor: NSColor = lowPowerMode
-                ? (isDark
-                    ? lowPowerYellow(isDark: true)
-                    : NSColor(srgbRed: 0.85, green: 0.57, blue: 0.00, alpha: 1.0))
+                ? stackedLowPowerYellow(isDark: isDark)
                 : .black
             let textColor: NSColor = lowPowerMode ? menuBarInk(isDark: isDark) : .black
 
+            let topRect = CGRect(x: 0, y: 10.6, width: rect.width, height: 8.4)
+            let botRect = CGRect(x: 0, y: 1.0, width: rect.width, height: 8.6)
+
             ctx.setFillColor(barColor.cgColor)
-            let barW: CGFloat = 2.2
-            let barH: CGFloat = 7.5
+            let barW: CGFloat = 2.1
+            let barH: CGFloat = 7.2
             let gap: CGFloat = 2.6
             let centerX = rect.width * 0.5
-            let topY: CGFloat = 11.2
-            let leftBar = CGRect(x: centerX - gap * 0.5 - barW, y: topY, width: barW, height: barH)
-            let rightBar = CGRect(x: centerX + gap * 0.5, y: topY, width: barW, height: barH)
-            ctx.addPath(CGPath(roundedRect: leftBar, cornerWidth: 1.1, cornerHeight: 1.1, transform: nil))
-            ctx.addPath(CGPath(roundedRect: rightBar, cornerWidth: 1.1, cornerHeight: 1.1, transform: nil))
+            let barY = topRect.midY - barH * 0.5
+            let leftBar = CGRect(x: centerX - gap * 0.5 - barW, y: barY, width: barW, height: barH)
+            let rightBar = CGRect(x: centerX + gap * 0.5, y: barY, width: barW, height: barH)
+            ctx.addPath(
+                CGPath(roundedRect: leftBar, cornerWidth: 1.05, cornerHeight: 1.05, transform: nil))
+            ctx.addPath(
+                CGPath(roundedRect: rightBar, cornerWidth: 1.05, cornerHeight: 1.05, transform: nil))
             ctx.fillPath()
 
-            let attrs: [NSAttributedString.Key: Any] = [
-                .font: font,
-                .foregroundColor: textColor,
-            ]
-            let textSize = text.size(withAttributes: attrs)
-            let textPoint = NSPoint(
-                x: (rect.width - textSize.width) * 0.5,
-                y: 0.5
-            )
-            text.draw(at: textPoint, withAttributes: attrs)
+            drawCenteredText(text, font: font, color: textColor, in: botRect, ctx: ctx)
             return true
         }
         image.isTemplate = !lowPowerMode
         return image
     }
 
-    static func chargingStacked(percent: Int, timeToFull: String?, lowPowerMode: Bool = false) -> NSImage {
+    static func chargingStacked(
+        percent: Int,
+        timeToFull: String?,
+        lowPowerMode: Bool = false,
+        pulsePhase: Int = 0
+    ) -> NSImage {
         let clamped = max(0, min(100, percent))
-        let topText = (timeToFull ?? "⚡") as NSString
-        let botText = "\(clamped)%" as NSString
-        let topFont = NSFont.monospacedDigitSystemFont(ofSize: 8.5, weight: .semibold)
+        let botText = "\(clamped)%"
+        let topFont = NSFont.monospacedDigitSystemFont(ofSize: 8.6, weight: .semibold)
         let botFont = NSFont.monospacedDigitSystemFont(ofSize: 9.0, weight: .bold)
-        let topMeasure = topText.size(withAttributes: [.font: topFont])
-        let botMeasure = botText.size(withAttributes: [.font: botFont])
-        let width = max(24, ceil(max(topMeasure.width, botMeasure.width)) + 2)
-        let size = NSSize(width: width, height: 20)
+        let topWidth = timeToFull.map { ($0 as NSString).size(withAttributes: [.font: topFont]).width } ?? 16
+        let botWidth = (botText as NSString).size(withAttributes: [.font: botFont]).width
+        let width = max(25, ceil(max(topWidth, botWidth)) + 2)
+        let height: CGFloat = 20
+        let size = NSSize(width: width, height: height)
+
+        // Smooth 6-step wave across 3 dots while macOS calculates charging estimate.
+        let waveAlphas: [[CGFloat]] = [
+            [1.00, 0.52, 0.26],
+            [0.52, 1.00, 0.52],
+            [0.26, 0.52, 1.00],
+            [0.26, 0.38, 0.58],
+            [0.38, 0.26, 0.38],
+            [0.58, 0.38, 0.26],
+        ]
 
         let image = NSImage(size: size, flipped: false) { rect in
+            guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
             let isDark = isDarkMenuBar()
             let topColor: NSColor = lowPowerMode
-                ? (isDark
-                    ? lowPowerYellow(isDark: true)
-                    : NSColor(srgbRed: 0.85, green: 0.57, blue: 0.00, alpha: 1.0))
+                ? stackedLowPowerYellow(isDark: isDark)
                 : .black
             let botColor: NSColor = lowPowerMode ? menuBarInk(isDark: isDark) : .black
 
-            let topAttrs: [NSAttributedString.Key: Any] = [
-                .font: topFont,
-                .foregroundColor: topColor,
-            ]
-            let botAttrs: [NSAttributedString.Key: Any] = [
-                .font: botFont,
-                .foregroundColor: botColor,
-            ]
-            let topSize = topText.size(withAttributes: topAttrs)
-            let botSize = botText.size(withAttributes: botAttrs)
-            topText.draw(
-                at: NSPoint(x: (rect.width - topSize.width) * 0.5, y: 10.0),
-                withAttributes: topAttrs)
-            botText.draw(
-                at: NSPoint(x: (rect.width - botSize.width) * 0.5, y: 0.5),
-                withAttributes: botAttrs)
+            let topRect = CGRect(x: 0, y: 10.6, width: rect.width, height: 8.4)
+            let botRect = CGRect(x: 0, y: 1.0, width: rect.width, height: 8.6)
+
+            if let timeToFull {
+                drawCenteredText(timeToFull, font: topFont, color: topColor, in: topRect, ctx: ctx)
+            } else {
+                let alphas = waveAlphas[abs(pulsePhase) % waveAlphas.count]
+                let dotR: CGFloat = 1.25
+                let spacing: CGFloat = 4.4
+                for i in 0..<3 {
+                    let cx = rect.width * 0.5 + CGFloat(i - 1) * spacing
+                    ctx.setFillColor(topColor.withAlphaComponent(alphas[i]).cgColor)
+                    ctx.fillEllipse(
+                        in: CGRect(
+                            x: cx - dotR, y: topRect.midY - dotR,
+                            width: dotR * 2, height: dotR * 2))
+                }
+            }
+
+            drawCenteredText(botText, font: botFont, color: botColor, in: botRect, ctx: ctx)
             return true
         }
         image.isTemplate = !lowPowerMode
         return image
+    }
+
+    /// Vector-scaled template preview of the Native charging battery pill for Settings visual pickers.
+    static func previewNativeCharging() -> NSImage {
+        let base = filledPill(percent: 74, chargingBolt: true, lowPowerMode: false)
+        let scale: CGFloat = 1.45
+        let size = NSSize(width: (base.size.width * scale).rounded(), height: (base.size.height * scale).rounded())
+        let img = NSImage(size: size, flipped: false) { rect in
+            base.draw(in: rect)
+            return true
+        }
+        img.isTemplate = true
+        return img
+    }
+
+    /// Vector-scaled template preview of the Stacked charging display for Settings visual pickers.
+    static func previewStackedCharging() -> NSImage {
+        let base = chargingStacked(percent: 74, timeToFull: "1:12", lowPowerMode: false)
+        let scale: CGFloat = 1.3
+        let size = NSSize(width: (base.size.width * scale).rounded(), height: (base.size.height * scale).rounded())
+        let img = NSImage(size: size, flipped: false) { rect in
+            base.draw(in: rect)
+            return true
+        }
+        img.isTemplate = true
+        return img
     }
 }

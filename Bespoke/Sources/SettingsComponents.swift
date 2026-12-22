@@ -384,6 +384,7 @@ final class SettingsToggleRow: NSView {
 
     init(
         title: String,
+        subtitle: String? = nil,
         symbolName: String? = nil,
         leadingImage: NSImage? = nil,
         leadingIndent: CGFloat = 0,
@@ -425,7 +426,24 @@ final class SettingsToggleRow: NSView {
         let titleLbl = NSTextField(labelWithString: title)
         titleLbl.font = .systemFont(ofSize: leadingIndent > 0 ? 12.5 : 13, weight: .regular)
         titleLbl.textColor = leadingIndent > 0 ? .secondaryLabelColor : .labelColor
-        row.addArrangedSubview(titleLbl)
+
+        if let subtitle {
+            let textCol = NSStackView()
+            textCol.orientation = .vertical
+            textCol.alignment = .leading
+            textCol.spacing = 2
+            textCol.addArrangedSubview(titleLbl)
+
+            let subLbl = NSTextField(wrappingLabelWithString: subtitle)
+            subLbl.font = .systemFont(ofSize: 11, weight: .regular)
+            subLbl.textColor = .secondaryLabelColor
+            subLbl.maximumNumberOfLines = 2
+            textCol.addArrangedSubview(subLbl)
+            textCol.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            row.addArrangedSubview(textCol)
+        } else {
+            row.addArrangedSubview(titleLbl)
+        }
 
         let spacer = NSView()
         spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
@@ -1820,17 +1838,20 @@ final class SettingsCardPicker: NSView {
     private var tiles: [TileButton] = []
     private var selectedIndex = 0
 
-    init(options: [Option]) {
+    init(
+        options: [Option],
+        header: String? = nil,
+        glyphSize: NSSize = NSSize(width: 26, height: 22)
+    ) {
         super.init(frame: .zero)
         let row = NSStackView()
         row.orientation = .horizontal
         row.distribution = .fillEqually
         row.spacing = 10
         row.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(row)
 
         for (idx, opt) in options.enumerated() {
-            let tile = TileButton(option: opt) { [weak self] in
+            let tile = TileButton(option: opt, glyphSize: glyphSize) { [weak self] in
                 self?.select(index: idx)
                 self?.onSelect?(idx)
             }
@@ -1838,12 +1859,31 @@ final class SettingsCardPicker: NSView {
             row.addArrangedSubview(tile)
         }
 
-        NSLayoutConstraint.activate([
-            row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
-            row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
-            row.topAnchor.constraint(equalTo: topAnchor, constant: 12),
-            row.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -12),
-        ])
+        if let header {
+            let headerLbl = NSTextField(labelWithString: header)
+            headerLbl.font = .systemFont(ofSize: 12, weight: .medium)
+            headerLbl.textColor = .secondaryLabelColor
+            headerLbl.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(headerLbl)
+            addSubview(row)
+            NSLayoutConstraint.activate([
+                headerLbl.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
+                headerLbl.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -14),
+                headerLbl.topAnchor.constraint(equalTo: topAnchor, constant: 10),
+                row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
+                row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
+                row.topAnchor.constraint(equalTo: headerLbl.bottomAnchor, constant: 8),
+                row.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -12),
+            ])
+        } else {
+            addSubview(row)
+            NSLayoutConstraint.activate([
+                row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
+                row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
+                row.topAnchor.constraint(equalTo: topAnchor, constant: 12),
+                row.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -12),
+            ])
+        }
         select(index: 0)
     }
 
@@ -1867,7 +1907,7 @@ final class SettingsCardPicker: NSView {
             didSet { paint() }
         }
 
-        init(option: Option, onClick: @escaping () -> Void) {
+        init(option: Option, glyphSize: NSSize, onClick: @escaping () -> Void) {
             self.onClick = onClick
             super.init(frame: .zero)
             let stack = NSStackView()
@@ -1890,8 +1930,8 @@ final class SettingsCardPicker: NSView {
             NSLayoutConstraint.activate([
                 glyphView.centerXAnchor.constraint(equalTo: cardBox.centerXAnchor),
                 glyphView.centerYAnchor.constraint(equalTo: cardBox.centerYAnchor),
-                glyphView.widthAnchor.constraint(equalToConstant: 26),
-                glyphView.heightAnchor.constraint(equalToConstant: 22),
+                glyphView.widthAnchor.constraint(equalToConstant: glyphSize.width),
+                glyphView.heightAnchor.constraint(equalToConstant: glyphSize.height),
             ])
 
             titleLabel.stringValue = option.title
