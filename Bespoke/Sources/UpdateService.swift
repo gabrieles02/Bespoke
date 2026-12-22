@@ -386,8 +386,9 @@ final class UpdateService {
             publishedDate: nil,
             body: """
             ## Improvements
-            - **Native macOS battery icon geometry & styling**: matched the menu bar battery pill to macOS's exact `23×12 pt` proportions (fixed width even at `100%`), optically centered SF Pro Rounded digits, vector charging bolt, and native `#FDD600` Low Power Mode fill
-            - **Visual charging icon picker**: choose between **Native** (`74⚡` pill) and **Stacked** (`1:12` / `74%` with subtle pulsing dots while calculating and `||` when charging is paused) directly inside **Menu Bar → Appearance**
+            - Redesigned the menu bar battery icon to match macOS proportions, typography, and Low Power Mode styling
+            - Added a visual charging icon picker (Native or Stacked) in Menu Bar settings
+            - Replaced the calculating charging bolt with pulsing dots in Stacked mode
             """,
             htmlURL: "https://github.com/\(repoOwner)/\(repoName)/releases/tag/v1.4.6",
             downloadURL: nil
@@ -399,8 +400,8 @@ final class UpdateService {
             publishedDate: nil,
             body: """
             ## Improvements
-            - **Locked cursor during trackpad edge sliders**: when sliding along the left or right trackpad edge to adjust brightness or volume, the cursor now stays anchored in place instead of moving up and down with your finger, and resumes with zero lag on lift
-            - **Custom Retina `.dmg` installer window**: redesigned the disk image installer with Liquid Glass icon bays, a teal-to-coral spectral fan, a playful loop-de-loop arrow, and a custom volume icon
+            - Locked the cursor in place while using trackpad edge sliders for brightness and volume
+            - Added a custom DMG installer window
             """,
             htmlURL: "https://github.com/\(repoOwner)/\(repoName)/releases/tag/v1.4.5",
             downloadURL: nil
@@ -412,7 +413,7 @@ final class UpdateService {
             publishedDate: nil,
             body: """
             ## Improvements
-            - **Much faster one-click DMG installer**: identifies mounted disk images in-process via DiskArbitration + IOKit (~2 ms instead of spawning `hdiutil`), copies apps to `/Applications` with kernel `copyfile(3)` at user-interactive priority, and simultaneously moves the `.dmg` to Trash while ejecting natively via `NSWorkspace`
+            - Made the one-click DMG installer significantly faster
             """,
             htmlURL: "https://github.com/\(repoOwner)/\(repoName)/releases/tag/v1.4.4",
             downloadURL: nil
@@ -424,8 +425,7 @@ final class UpdateService {
             publishedDate: nil,
             body: """
             ## Improvements
-            - **Redesigned one-click DMG installer**: opens centered on the active display in native Liquid Glass with just **Dismiss** (`Esc`) and **Install** / **Replace** (`Return`) — no duplicate close buttons or progress dialogs
-            - **Faster & automatic**: detects mounted DMGs at user-interactive priority, dismisses immediately when you click Install, and copies to `/Applications`, ejects the volume, and moves the `.dmg` to Trash silently in the background
+            - Simplified the one-click DMG installer into a centered prompt that installs, ejects, and trashes the DMG automatically
             """,
             htmlURL: "https://github.com/\(repoOwner)/\(repoName)/releases/tag/v1.4.3",
             downloadURL: nil
@@ -437,8 +437,8 @@ final class UpdateService {
             publishedDate: nil,
             body: """
             ## New
-            - **Energy Mode indicator**: shows your Mac's active Energy Mode (`Low Power`, `Automatic`, or `High Power`) inside **Devices & Power → Power**, updating live with zero extra polling or permissions
-            - **Battery silhouette & Low Power Mode menu bar accent**: redesigned the menu bar battery glyph with a right-end terminal cap and added a subtle yellow outline + cap accent whenever Low Power Mode is active (with yellow highlights on the paused/charging stacked icons too)
+            - Added Energy Mode status in Devices & Power
+            - Added a Low Power Mode indicator to the menu bar battery icon
             """,
             htmlURL: "https://github.com/\(repoOwner)/\(repoName)/releases/tag/v1.4.2",
             downloadURL: nil
@@ -450,7 +450,7 @@ final class UpdateService {
             publishedDate: nil,
             body: """
             ## Improvements
-            - Stats chart timeframe selections (Charge History, CPU, and Network Bandwidth) now persist across closing the popover, app relaunches, and restarts
+            - Remember selected Stats chart timeframes across popover closes and restarts
             """,
             htmlURL: "https://github.com/\(repoOwner)/\(repoName)/releases/tag/v1.4.1",
             downloadURL: nil
@@ -462,22 +462,16 @@ final class UpdateService {
             publishedDate: nil,
             body: """
             ## New
-            - **Tools section & Menu Bar popover quick toggles**:
-              - **Keep Awake**: native IOKit power assertions (`Keep Display Awake` by default, or `Allow Display to Sleep`) with a custom display + coffee mug menu bar icon while active, global shortcut, and a split quick-toggle pill in the menu bar popover
-              - **Cleaning Mode**: covers all displays in pure black to highlight dust and smudges while locking keyboard, media keys, and trackpad input; unlock only with 5 consecutive `Esc` presses (cloth-safe, ignoring key repeat)
-              - **Mute Microphone**: system-wide CoreAudio input mute with optional menu bar icon while muted, global shortcut (supports modified function keys like `⌥F5`), zero Microphone permission, and never lights macOS's orange mic indicator
-              - **Finder Cut & Paste (`⌘X` / `⌘V`)**: move files in Finder with a subtle toast while leaving text editing and file renaming untouched
-              - **One-Click DMG App Installer**: compact translucent popup when a `.dmg` containing an app mounts, installing to `/Applications`, ejecting the volume, and optionally moving the `.dmg` to Trash
-              - **Dock Spacers**: one-click regular and small Dock spacer tiles
-            - **Dock icon gestures**: hover over any running app icon in the Dock to trigger Quit, Hide, Minimize, Close, and Full Screen gestures with tooltips, haptics, and cancel timeout
-            - **Protection Override indicator hiding** (macOS 27.3+): hide the System & App Protection Override Live Activity (All Apps or Per App) and its fallback menu bar icon without Full Disk Access or SIP changes
-            - **Keyboard, Windows & Menu Bar tweaks**: remove Caps Lock activation delay via IOKit HID, prevent accidental quits (`⌘Q` replaced with a customizable shortcut, `⇧⌘Q` by default), unminimize windows automatically on app switch, and show input devices on plain click of the Sound menu bar item
+            - Added a Tools section with Keep Awake, Cleaning Mode, Mute Microphone, Finder Cut & Paste, One-Click DMG Installer, and Dock Spacers
+            - Added quick toggles for Keep Awake, Cleaning Mode, and Mute Microphone in the menu bar popover
+            - Added trackpad gestures on Dock app icons (Quit, Hide, Minimize, Close, and Full Screen)
+            - Added Protection Override indicator hiding in Menu Bar settings
+            - Added options to remove Caps Lock delay, prevent accidental Cmd+Q quits, unminimize windows on app switch, and show input devices in the Sound menu
 
             ## Improvements
-            - **Smoother window gesture steering**: widened diagonal corner cones (55°), added cardinal-to-corner glide, and removed corner lock-in so transitioning between corners, halves, maximize, and hide feels natural in a single swipe
-            - **Non-resizable window protection**: ignores size-changing snaps on fixed-size windows while keeping Center, Move Display/Space, Minimize, Hide, Close, and Quit working
-            - **Function Row modifier chords**: modified presses (such as `⌥F5`) pass through to Tools shortcuts without interfering with unmodified F4/F5/F6 remaps
-            - **Zero extra overhead**: all new features share Bespoke's single unified event tap with zero extra background processes, zero repeating timers, and zero idle CPU draw
+            - Improved window gesture steering between corners, halves, and maximize
+            - Prevented window snaps from resizing fixed-size windows
+            - Allowed modified function keys to trigger Tools shortcuts alongside Function Row remaps
             """,
             htmlURL: "https://github.com/\(repoOwner)/\(repoName)/releases/tag/v1.4",
             downloadURL: nil
@@ -489,13 +483,13 @@ final class UpdateService {
             publishedDate: nil,
             body: """
             ## New
-            - Hide and Restore / Hide actions available in all Windows titlebar gesture pickers (so hidden apps can be brought right back with Cmd+Tab)
-            - One-click Restart Wi-Fi button directly inside the Wi-Fi header of the Stats Network flyout (works even when Wi-Fi is disconnected and refreshes live once reconnected)
-            - DMG installer alongside the ZIP download on GitHub Releases
+            - Added Hide and Restore / Hide actions to Windows titlebar gestures
+            - Added a Restart Wi-Fi button in the Stats Network flyout
+            - Added a DMG installer download alongside the ZIP release
 
             ## Improvements
-            - Distinct crossed-eye glyph for Hide actions in Settings and the floating gesture tooltip
-            - Removed post-update Changelog auto-popups and opt-out checkbox in favor of quiet What's New blue dots on updated settings
+            - Added a crossed-eye icon for Hide actions
+            - Replaced post-update changelog popups with subtle What's New dots
             """,
             htmlURL: "https://github.com/\(repoOwner)/\(repoName)/releases/tag/v1.3",
             downloadURL: nil
@@ -507,15 +501,13 @@ final class UpdateService {
             publishedDate: nil,
             body: """
             ## New
-            - Offline-first Stats toggle under Network & Ping for live ping, public IP lookup, and on-demand speed tests (with hover info details)
-            - Per-row "What's New" accent dots in the left margin after updates
+            - Added an opt-in toggle for online Network & Ping tools (live ping, public IP, and speed tests)
+            - Added What's New dots on updated settings after an update
 
             ## Improvements
-            - Component-specific thermal color scales (CPU die, SSD NAND, battery), 0-10 Wi-Fi signal scale, Bluetooth accessory battery scale, SSD storage usage scale, and progressive Memory Pressure ring gradient
-            - Wi-Fi status dot in the main Stats popover now reflects overall 0-10 signal quality
-            - Semi-opaque nested Stats cards for crisp readability over light wallpapers while keeping the outer Liquid Glass shell translucent
-            - Vibrant General footer version badge (`Bespoke v1.2`) over light and dark backgrounds
-            - Deep battery, CPU, and memory optimizations across telemetry, event taps, multitouch, hover focus, display brightness, and feature guides (0.0% idle CPU, 0 memory leaks)
+            - Refined color scales for temperatures, Wi-Fi signal, memory pressure, and storage
+            - Improved Stats card contrast over light wallpapers
+            - Reduced background battery, CPU, and memory usage
             """,
             htmlURL: "https://github.com/\(repoOwner)/\(repoName)/releases/tag/v1.2",
             downloadURL: nil
