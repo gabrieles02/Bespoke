@@ -31,6 +31,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     private var micMuteObserverID: UUID?
     private weak var keepAwakeToggleRow: SettingsToggleRow?
     private weak var keepAwakeSleepToggleRow: SettingsToggleRow?
+    private weak var keepAwakeClosedLidToggleRow: SettingsToggleRow?
     private weak var micMuteToggleRow: SettingsToggleRow?
     private var toolsShortcutFields: [ShortcutRecorderField] = []
     private weak var protectionCard: SettingsCard?
@@ -388,6 +389,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         toolsShortcutFields.removeAll()
         keepAwakeToggleRow = nil
         keepAwakeSleepToggleRow = nil
+        keepAwakeClosedLidToggleRow = nil
         micMuteToggleRow = nil
         accessImage = nil
         accessText = nil
@@ -537,7 +539,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         glyph.imageScaling = .scaleProportionallyDown
         glyph.translatesAutoresizingMaskIntoConstraints = false
 
-        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.4.6"
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.4.7"
         let nameLbl = NSTextField(labelWithString: "Bespoke")
         nameLbl.font = .systemFont(ofSize: 13, weight: .medium)
         nameLbl.textColor = .labelColor
@@ -1702,6 +1704,71 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         keepAwakeSleepToggleRow = allowDisplaySleepRow
         awakeCard.addRow(allowDisplaySleepRow)
 
+        let closedLidRow = SettingsToggleRow(
+            title: "Keep awake with lid closed",
+            subtitle: "Requires Touch ID each time. Display stays off while closed.",
+            leadingImage: KeepAwakeGlyph.menuBarIcon(
+                allowDisplaySleep: true,
+                closedLid: true,
+                size: NSSize(width: 24, height: 15)
+            )
+        )
+        closedLidRow.isOn = KeepAwakeController.shared.isClosedLidActive
+        closedLidRow.onToggle = { [weak closedLidRow] on in
+            if on {
+                // Keep toggle off until Touch ID succeeds; controller observer updates it on success.
+                closedLidRow?.isOn = false
+                KeepAwakeController.shared.requestClosedLidActivation(showToast: true)
+            } else {
+                KeepAwakeController.shared.disableClosedLid(reason: nil, showToast: true)
+            }
+        }
+        keepAwakeClosedLidToggleRow = closedLidRow
+        awakeCard.addRow(closedLidRow)
+
+        let lidOpenRow = SettingsToggleRow(
+            title: "Turn off when lid opens",
+            leadingIndent: 16
+        )
+        lidOpenRow.isOn = tools.closedLidAutoDisableOnOpen
+        lidOpenRow.onToggle = { [weak self] on in
+            guard let self else { return }
+            var next = self.store.toolsConfig
+            next.closedLidAutoDisableOnOpen = on
+            self.store.setToolsConfig(next)
+        }
+        awakeCard.addRow(lidOpenRow)
+
+        let batteryCutoffs = [15, 20, 25, 30]
+        let batteryCutoffRow = SettingsPopupRow(
+            title: "Battery cutoff",
+            items: batteryCutoffs.map { "\($0)%" }
+        )
+        batteryCutoffRow.select(
+            index: batteryCutoffs.firstIndex(of: tools.closedLidMinBatteryPercent) ?? 1)
+        batteryCutoffRow.onSelectIndex = { [weak self] idx in
+            guard let self, idx < batteryCutoffs.count else { return }
+            var next = self.store.toolsConfig
+            next.closedLidMinBatteryPercent = batteryCutoffs[idx]
+            self.store.setToolsConfig(next)
+        }
+        awakeCard.addRow(batteryCutoffRow)
+
+        let tempCutoffs = [75, 85, 95]
+        let tempCutoffRow = SettingsPopupRow(
+            title: "Temperature cutoff",
+            items: tempCutoffs.map { "\($0) °C" }
+        )
+        tempCutoffRow.select(
+            index: tempCutoffs.firstIndex(of: tools.closedLidMaxCPUTempC) ?? 1)
+        tempCutoffRow.onSelectIndex = { [weak self] idx in
+            guard let self, idx < tempCutoffs.count else { return }
+            var next = self.store.toolsConfig
+            next.closedLidMaxCPUTempC = tempCutoffs[idx]
+            self.store.setToolsConfig(next)
+        }
+        awakeCard.addRow(tempCutoffRow)
+
         awakeCard.addRow(
             makeShortcutRow(
                 title: "Shortcut",
@@ -1991,9 +2058,11 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         keepAwakeToggleRow?.isOn = KeepAwakeController.shared.isActive
         let allowSleep = store.toolsConfig.allowDisplaySleep
         keepAwakeSleepToggleRow?.isOn = allowSleep
+        keepAwakeClosedLidToggleRow?.isOn = KeepAwakeController.shared.isClosedLidActive
         keepAwakeToggleRow?.setLeadingImage(
             KeepAwakeGlyph.menuBarIcon(
                 allowDisplaySleep: allowSleep,
+                closedLid: KeepAwakeController.shared.isClosedLidActive,
                 size: NSSize(width: 24, height: 15)
             )
         )

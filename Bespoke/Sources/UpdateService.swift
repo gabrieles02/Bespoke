@@ -79,7 +79,7 @@ final class UpdateService {
     private var observers: [UUID: () -> Void] = [:]
 
     var currentVersion: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.4.6"
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.4.7"
     }
 
     var feedbackURL: URL {
@@ -379,6 +379,19 @@ final class UpdateService {
 
     /// Bundled release notes shown immediately offline or before the first GitHub fetch completes.
     static let bundledFallbackReleases: [ReleaseNote] = [
+        ReleaseNote(
+            tagName: "v1.4.7",
+            version: "1.4.7",
+            title: "Bespoke 1.4.7",
+            publishedDate: nil,
+            body: """
+            ## New
+            - Added Closed-Lid Keep Awake to keep your Mac running on battery while closed, with Touch ID confirmation each time
+            - Added automatic safety cutoffs that restore normal sleep when the lid is reopened, or when battery or temperature limits are reached
+            """,
+            htmlURL: "https://github.com/\(repoOwner)/\(repoName)/releases/tag/v1.4.7",
+            downloadURL: nil
+        ),
         ReleaseNote(
             tagName: "v1.4.6",
             version: "1.4.6",

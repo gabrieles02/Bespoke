@@ -7,6 +7,7 @@ import AppKit
 final class StatsPopoverViewController: NSViewController {
     var onOpenSettings: (() -> Void)?
     var onStartCleaningMode: (() -> Void)?
+    var onRequestClosedLidAwake: (() -> Void)?
     var onSectionHoverEntered: ((StatsFlyoutSection, NSView) -> Void)?
     var onSectionHoverExited: ((StatsFlyoutSection) -> Void)?
     var onSizeChanged: (() -> Void)?
@@ -607,7 +608,8 @@ final class StatsPopoverViewController: NSViewController {
     func refreshQuickTools() {
         quickAwakeButton.update(
             isActive: KeepAwakeController.shared.isActive,
-            allowDisplaySleep: KeepAwakeController.shared.activeMode == .systemOnly
+            allowDisplaySleep: KeepAwakeController.shared.activeMode == .systemOnly,
+            closedLid: KeepAwakeController.shared.isClosedLidActive
         )
         quickMicButton.isActive = MicrophoneMuteController.shared.isMuted
         quickMicButton.setTitle(MicrophoneMuteController.shared.isMuted ? "Muted" : "Mute Mic")
@@ -623,9 +625,18 @@ final class StatsPopoverViewController: NSViewController {
         quickAwakeButton.onToggleActive = {
             KeepAwakeController.shared.toggle(showToast: false)
         }
-        quickAwakeButton.onToggleDisplaySleep = {
-            let nextAllow = KeepAwakeController.shared.activeMode != .systemOnly
-            KeepAwakeController.shared.setAllowDisplaySleep(nextAllow)
+        quickAwakeButton.onSelectMode = { mode in
+            KeepAwakeController.shared.setAllowDisplaySleep(mode == .systemOnly)
+            if KeepAwakeController.shared.isClosedLidActive {
+                KeepAwakeController.shared.setActive(true, mode: mode, showToast: false)
+            }
+        }
+        quickAwakeButton.onToggleClosedLid = { [weak self] in
+            if KeepAwakeController.shared.isClosedLidActive {
+                KeepAwakeController.shared.disableClosedLid(reason: nil, showToast: true)
+            } else {
+                self?.onRequestClosedLidAwake?()
+            }
         }
         quickMicButton.onClick = {
             MicrophoneMuteController.shared.toggle(showToast: false)
@@ -705,10 +716,12 @@ private final class DashboardRootView: NSView {
 @MainActor
 private final class KeepAwakeSplitPillButton: NSView {
     var onToggleActive: (() -> Void)?
-    var onToggleDisplaySleep: (() -> Void)?
+    var onSelectMode: ((KeepAwakeMode) -> Void)?
+    var onToggleClosedLid: (() -> Void)?
 
     private var isActive = false
     private var allowDisplaySleep = false
+    private var closedLid = false
     private var hoverZone: HoverZone = .none
     private var pressedZone: HoverZone = .none
     private var tracking: NSTrackingArea?
@@ -798,9 +811,10 @@ private final class KeepAwakeSplitPillButton: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
 
-    func update(isActive: Bool, allowDisplaySleep: Bool) {
+    func update(isActive: Bool, allowDisplaySleep: Bool, closedLid: Bool = false) {
         self.isActive = isActive
         self.allowDisplaySleep = allowDisplaySleep
+        self.closedLid = closedLid
         refresh()
     }
 
@@ -859,9 +873,48 @@ private final class KeepAwakeSplitPillButton: NSView {
         guard upZone == started else { return }
         switch upZone {
         case .main: onToggleActive?()
-        case .mode: onToggleDisplaySleep?()
+        case .mode: showModeMenu()
         case .none: break
         }
+    }
+
+    private func showModeMenu() {
+        let menu = NSMenu()
+        for mode in KeepAwakeMode.allCases {
+            let item = NSMenuItem(
+                title: mode.title,
+                action: #selector(pickMode(_:)),
+                keyEquivalent: ""
+            )
+            item.target = self
+            item.representedObject = mode.rawValue
+            let selected = !closedLid && ((mode == .systemOnly) == allowDisplaySleep)
+            item.state = selected ? .on : .off
+            menu.addItem(item)
+        }
+        menu.addItem(.separator())
+        let lidItem = NSMenuItem(
+            title: closedLid ? "Keep Awake with Lid Closed" : "Keep Awake with Lid Closed…",
+            action: #selector(pickClosedLid),
+            keyEquivalent: ""
+        )
+        lidItem.target = self
+        lidItem.state = closedLid ? .on : .off
+        menu.addItem(lidItem)
+
+        let anchor = NSPoint(x: modeArea.frame.minX, y: 0)
+        menu.popUp(positioning: nil, at: anchor, in: self)
+    }
+
+    @objc private func pickMode(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String,
+            let mode = KeepAwakeMode(rawValue: raw)
+        else { return }
+        onSelectMode?(mode)
+    }
+
+    @objc private func pickClosedLid() {
+        onToggleClosedLid?()
     }
 
     override func viewDidChangeEffectiveAppearance() {
@@ -875,19 +928,20 @@ private final class KeepAwakeSplitPillButton: NSView {
 
         glyphView.image = KeepAwakeGlyph.menuBarIcon(
             allowDisplaySleep: allowDisplaySleep,
+            closedLid: closedLid,
             size: NSSize(width: 19, height: 12)
         )
+        titleLabel.stringValue = closedLid ? "Lid On" : "Awake"
 
-        let modeSym = allowDisplaySleep ? "moon.zzz.fill" : "sun.max.fill"
+        let modeSym =
+            closedLid ? "laptopcomputer" : (allowDisplaySleep ? "moon.zzz.fill" : "sun.max.fill")
         let modeCfg = NSImage.SymbolConfiguration(pointSize: 10, weight: .semibold)
         modeIconView.image = NSImage(systemSymbolName: modeSym, accessibilityDescription: nil)?
             .withSymbolConfiguration(modeCfg)
 
-        mainArea.toolTip = isActive ? "Turn Off Keep Awake" : "Keep Mac Awake"
-        modeArea.toolTip =
-            allowDisplaySleep
-            ? "Allow Display to Sleep (click to keep display awake)"
-            : "Keep Display Awake (click to allow display to sleep)"
+        mainArea.toolTip =
+            closedLid ? "Turn Off Closed-Lid Awake" : (isActive ? "Turn Off Keep Awake" : "Keep Mac Awake")
+        modeArea.toolTip = "Choose Keep Awake mode"
 
         if isActive {
             layer?.backgroundColor = accent.withAlphaComponent(0.18).cgColor

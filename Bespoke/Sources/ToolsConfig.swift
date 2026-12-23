@@ -26,6 +26,10 @@ struct ToolsConfig: Codable, Equatable, Sendable {
     // Keep Awake
     var keepAwakeMode: KeepAwakeMode = .displayAndSystem
     var keepAwakeShortcut: KeyShortcut? = nil
+    var closedLidAutoDisableOnOpen: Bool = true
+    var closedLidMinBatteryPercent: Int = 20
+    var closedLidMaxCPUTempC: Int = 85
+    var closedLidSkipWarning: Bool = false
 
     var allowDisplaySleep: Bool {
         get { keepAwakeMode == .systemOnly }
@@ -79,6 +83,10 @@ struct ToolsConfig: Codable, Equatable, Sendable {
     private enum CodingKeys: String, CodingKey {
         case keepAwakeMode
         case keepAwakeShortcut
+        case closedLidAutoDisableOnOpen
+        case closedLidMinBatteryPercent
+        case closedLidMaxCPUTempC
+        case closedLidSkipWarning
         case cleaningModeShortcut
         case muteMicShortcut
         case showMuteMicMenuBarIcon
@@ -97,6 +105,14 @@ struct ToolsConfig: Codable, Equatable, Sendable {
         keepAwakeMode =
             try c.decodeIfPresent(KeepAwakeMode.self, forKey: .keepAwakeMode) ?? .displayAndSystem
         keepAwakeShortcut = try c.decodeIfPresent(KeyShortcut.self, forKey: .keepAwakeShortcut)
+        closedLidAutoDisableOnOpen =
+            try c.decodeIfPresent(Bool.self, forKey: .closedLidAutoDisableOnOpen) ?? true
+        closedLidMinBatteryPercent =
+            try c.decodeIfPresent(Int.self, forKey: .closedLidMinBatteryPercent) ?? 20
+        closedLidMaxCPUTempC =
+            try c.decodeIfPresent(Int.self, forKey: .closedLidMaxCPUTempC) ?? 85
+        closedLidSkipWarning =
+            try c.decodeIfPresent(Bool.self, forKey: .closedLidSkipWarning) ?? false
         cleaningModeShortcut =
             try c.decodeIfPresent(KeyShortcut.self, forKey: .cleaningModeShortcut)
         muteMicShortcut = try c.decodeIfPresent(KeyShortcut.self, forKey: .muteMicShortcut)

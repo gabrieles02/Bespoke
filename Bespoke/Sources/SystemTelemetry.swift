@@ -992,6 +992,24 @@ final class SystemTelemetry {
         }
     }
 
+    struct ClosedLidTelemetrySample: Sendable {
+        var batteryPresent: Bool
+        var batteryPercent: Int
+        var externalConnected: Bool
+        var batteryTempC: Double?
+        var cpuTempC: Double?
+    }
+
+    func sampleClosedLidSafety(
+        _ completion: @escaping @MainActor (ClosedLidTelemetrySample) -> Void
+    ) {
+        worker.sampleClosedLidSafety { sample in
+            Task { @MainActor in
+                completion(sample)
+            }
+        }
+    }
+
     func flushBatteryHistory() {
         worker.flushBatteryHistoryIfDirty()
     }
@@ -1443,6 +1461,28 @@ private final class TelemetryWorker: @unchecked Sendable {
                     includeHistory: includeAccessories,
                     smcPower: nil,
                     batteryTempC: nil))
+        }
+    }
+
+    func sampleClosedLidSafety(
+        _ completion: @escaping @Sendable (SystemTelemetry.ClosedLidTelemetrySample) -> Void
+    ) {
+        queue.async { [self] in
+            let sensors = readSensors()
+            let bat = readBattery(
+                includeAccessories: false,
+                includeHistory: false,
+                smcPower: sensors.systemPowerWatts,
+                batteryTempC: sensors.batteryTempC
+            )
+            completion(
+                SystemTelemetry.ClosedLidTelemetrySample(
+                    batteryPresent: bat.isPresent,
+                    batteryPercent: bat.percent,
+                    externalConnected: bat.externalConnected,
+                    batteryTempC: bat.temperatureC ?? sensors.batteryTempC,
+                    cpuTempC: sensors.cpuTempC
+                ))
         }
     }
 

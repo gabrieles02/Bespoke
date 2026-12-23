@@ -286,3 +286,68 @@ enum DockSpacerLogic {
         ]
     }
 }
+
+// MARK: - Closed-Lid Keep Awake Safety Evaluator
+
+enum ClosedLidStopReason: Equatable, Sendable {
+    case lidOpened
+    case lowBattery(Int)
+    case highCPUTemperature(Int)
+    case highBatteryTemperature(Int)
+
+    var toastText: String {
+        switch self {
+        case .lidOpened: "Closed-Lid Awake Off · Lid Opened"
+        case .lowBattery(let pct): "Closed-Lid Awake Off · Battery \(pct)%"
+        case .highCPUTemperature(let c): "Closed-Lid Awake Off · CPU \(c)°C"
+        case .highBatteryTemperature(let c): "Closed-Lid Awake Off · Battery \(c)°C"
+        }
+    }
+}
+
+/// Pure-logic safety guard for Closed-Lid Keep Awake:
+/// - Tracks whether the lid has been closed at least once, and triggers `.lidOpened`
+///   when reopened (if enabled).
+/// - Triggers `.lowBattery` when unplugged at or below the configured battery threshold.
+/// - Triggers `.highCPUTemperature` or `.highBatteryTemperature` regardless of AC power
+///   to prevent heat buildup inside a closed bag.
+struct ClosedLidSafetyEvaluator: Sendable {
+    static let maxBatteryTempC: Double = 43.0
+    private(set) var sawLidClosed: Bool = false
+
+    mutating func reset() {
+        sawLidClosed = false
+    }
+
+    mutating func evaluate(
+        lidClosed: Bool,
+        batteryPresent: Bool,
+        batteryPercent: Int,
+        externalConnected: Bool,
+        cpuTempC: Double?,
+        batteryTempC: Double?,
+        disableOnLidOpen: Bool,
+        minBatteryPercent: Int,
+        maxCPUTempC: Int
+    ) -> ClosedLidStopReason? {
+        if lidClosed {
+            sawLidClosed = true
+        } else if sawLidClosed && disableOnLidOpen {
+            return .lidOpened
+        }
+
+        if batteryPresent && !externalConnected && batteryPercent <= minBatteryPercent {
+            return .lowBattery(batteryPercent)
+        }
+
+        if let cpu = cpuTempC, cpu >= Double(maxCPUTempC) {
+            return .highCPUTemperature(Int(cpu.rounded()))
+        }
+
+        if let batT = batteryTempC, batT >= Self.maxBatteryTempC {
+            return .highBatteryTemperature(Int(batT.rounded()))
+        }
+
+        return nil
+    }
+}

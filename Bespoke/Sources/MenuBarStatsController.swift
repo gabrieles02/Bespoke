@@ -146,6 +146,12 @@ final class MenuBarStatsController: NSObject {
                 CleaningModeController.shared.activate()
             }
         }
+        vc.onRequestClosedLidAwake = { [weak self] in
+            self?.closeDashboard()
+            DispatchQueue.main.async {
+                KeepAwakeController.shared.requestClosedLidActivation(showToast: true)
+            }
+        }
         vc.onSizeChanged = { [weak self] in
             guard let self, self.isOpen else { return }
             self.repositionDashboard(animate: false)

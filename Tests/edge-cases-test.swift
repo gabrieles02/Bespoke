@@ -1607,5 +1607,57 @@ struct EdgeCases {
                 && !ToolsKeyMatcher.shouldTriggerPlainFunctionRowRemap(flags: [.maskAlternate])
                 && !ToolsKeyMatcher.shouldTriggerPlainFunctionRowRemap(flags: [.maskCommand]),
             "O15 plain F5 triggers Function Row remap while ⌥F5 / ⌘F5 pass through to Tools shortcuts")
+
+        // O16: Closed-Lid Keep Awake safety cutoffs & lid-open auto-disable
+        var eval = ClosedLidSafetyEvaluator()
+        expect(
+            eval.evaluate(
+                lidClosed: false, batteryPresent: true, batteryPercent: 60,
+                externalConnected: false, cpuTempC: 55, batteryTempC: 32,
+                disableOnLidOpen: true, minBatteryPercent: 20, maxCPUTempC: 85
+            ) == nil && !eval.sawLidClosed,
+            "O16a stays active before lid has been closed")
+        expect(
+            eval.evaluate(
+                lidClosed: true, batteryPresent: true, batteryPercent: 58,
+                externalConnected: false, cpuTempC: 62, batteryTempC: 34,
+                disableOnLidOpen: true, minBatteryPercent: 20, maxCPUTempC: 85
+            ) == nil && eval.sawLidClosed,
+            "O16b records lid closed and stays active within safe limits")
+        expect(
+            eval.evaluate(
+                lidClosed: false, batteryPresent: true, batteryPercent: 58,
+                externalConnected: false, cpuTempC: 62, batteryTempC: 34,
+                disableOnLidOpen: true, minBatteryPercent: 20, maxCPUTempC: 85
+            ) == .lidOpened,
+            "O16c reopening lid after it was closed triggers lidOpened stop")
+        expect(
+            eval.evaluate(
+                lidClosed: true, batteryPresent: true, batteryPercent: 20,
+                externalConnected: false, cpuTempC: 60, batteryTempC: 34,
+                disableOnLidOpen: true, minBatteryPercent: 20, maxCPUTempC: 85
+            ) == .lowBattery(20),
+            "O16d unplugged battery at cutoff triggers lowBattery stop")
+        expect(
+            eval.evaluate(
+                lidClosed: true, batteryPresent: true, batteryPercent: 18,
+                externalConnected: true, cpuTempC: 60, batteryTempC: 34,
+                disableOnLidOpen: true, minBatteryPercent: 20, maxCPUTempC: 85
+            ) == nil,
+            "O16e battery cutoff does not trigger while plugged into AC power")
+        expect(
+            eval.evaluate(
+                lidClosed: true, batteryPresent: true, batteryPercent: 80,
+                externalConnected: true, cpuTempC: 86.2, batteryTempC: 35,
+                disableOnLidOpen: true, minBatteryPercent: 20, maxCPUTempC: 85
+            ) == .highCPUTemperature(86),
+            "O16f high CPU temperature triggers cutoff even on AC power")
+        expect(
+            eval.evaluate(
+                lidClosed: true, batteryPresent: true, batteryPercent: 80,
+                externalConnected: false, cpuTempC: 65, batteryTempC: 43.5,
+                disableOnLidOpen: true, minBatteryPercent: 20, maxCPUTempC: 85
+            ) == .highBatteryTemperature(44),
+            "O16g high battery temperature triggers thermal cutoff")
     }
 }
