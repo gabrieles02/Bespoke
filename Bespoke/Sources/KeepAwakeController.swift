@@ -19,6 +19,7 @@ final class KeepAwakeController: NSObject {
 
     private var closedLidLockPath: String?
     private var closedLidTimer: Timer?
+    private var lastObservedLidClosed = false
     private var safetyEvaluator = ClosedLidSafetyEvaluator()
     private let authQueue = DispatchQueue(
         label: "com.bespoke.app.closed-lid-auth", qos: .userInitiated)
@@ -78,6 +79,7 @@ final class KeepAwakeController: NSObject {
         isActive = false
         isClosedLidActive = false
         isAuthenticatingClosedLid = false
+        lastObservedLidClosed = false
         if wasAny {
             notifyObservers()
         }
@@ -266,6 +268,7 @@ final class KeepAwakeController: NSObject {
         removeStatusItem()
         isClosedLidActive = false
         isActive = false
+        lastObservedLidClosed = false
         safetyEvaluator.reset()
         notifyObservers()
 
@@ -329,7 +332,9 @@ final class KeepAwakeController: NSObject {
         activeMode = .systemOnly
         safetyEvaluator.reset()
         // Record initial clamshell state immediately in case it's already closed.
-        if Self.isClamshellClosed() {
+        let initiallyClosed = Self.isClamshellClosed()
+        lastObservedLidClosed = initiallyClosed
+        if initiallyClosed {
             _ = safetyEvaluator.evaluate(
                 lidClosed: true,
                 batteryPresent: false,
@@ -380,6 +385,13 @@ final class KeepAwakeController: NSObject {
             return
         }
         let lidClosed = Self.isClamshellClosed()
+        let justClosedLid = lidClosed && !lastObservedLidClosed
+        lastObservedLidClosed = lidClosed
+        if justClosedLid && !Self.hasExternalDisplay() {
+            authQueue.async {
+                Self.sleepDisplayNow()
+            }
+        }
         let cfg = store?.toolsConfig ?? ToolsConfig()
 
         SystemTelemetry.shared.sampleClosedLidSafety { [weak self] sample in
@@ -663,6 +675,28 @@ final class KeepAwakeController: NSObject {
             )?.takeRetainedValue()
         else { return false }
         return (prop as? Bool) ?? false
+    }
+
+    private nonisolated static func hasExternalDisplay() -> Bool {
+        var count: UInt32 = 0
+        var ids = [CGDirectDisplayID](repeating: 0, count: 16)
+        guard CGGetOnlineDisplayList(16, &ids, &count) == .success else { return false }
+        for id in ids.prefix(Int(count)) {
+            if CGDisplayIsBuiltin(id) == 0 {
+                return true
+            }
+        }
+        return false
+    }
+
+    private nonisolated static func sleepDisplayNow() {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/pmset")
+        proc.arguments = ["displaysleepnow"]
+        proc.standardOutput = Pipe()
+        proc.standardError = Pipe()
+        try? proc.run()
+        proc.waitUntilExit()
     }
 
     private func releaseAssertion() {

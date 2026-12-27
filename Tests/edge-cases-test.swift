@@ -1659,5 +1659,43 @@ struct EdgeCases {
                 disableOnLidOpen: true, minBatteryPercent: 20, maxCPUTempC: 85
             ) == .highBatteryTemperature(44),
             "O16g high battery temperature triggers thermal cutoff")
+
+        // O17: Notification Center & interactive overlay rejection on titlebar gestures
+        let notifBanner = CGRect(x: 1340, y: 44, width: 350, height: 84)
+        expect(
+            WindowTitlebarHitPolicy.isBlockingNotificationOverlay(
+                layer: 25, alpha: 1.0, owner: "Notification Center",
+                bounds: notifBanner, cursor: CGPoint(x: 1500, y: 76)),
+            "O17a compact floating Notification Center banner blocks titlebar hit-testing")
+        expect(
+            !WindowTitlebarHitPolicy.isBlockingNotificationOverlay(
+                layer: 25, alpha: 1.0, owner: "Notification Center",
+                bounds: CGRect(x: 0, y: 0, width: 1710, height: 1107),
+                cursor: CGPoint(x: 1500, y: 76)),
+            "O17b full-screen Notification Center container defers to pixel-accurate AX hit-test")
+        expect(
+            !WindowTitlebarHitPolicy.isBlockingNotificationOverlay(
+                layer: 2147483628, alpha: 1.0, owner: "Alcove",
+                bounds: CGRect(x: 543, y: 0, width: 624, height: 320),
+                cursor: CGPoint(x: 700, y: 60)),
+            "O17c click-through notch overlays like Alcove are not treated as notification banners")
+        expect(
+            WindowTitlebarHitPolicy.isObscuredByInteractiveHit(
+                candidatePID: 500, candidateWindowID: 1001,
+                hitPID: 793, hitWindowID: 2002, hitIsMenuOrPopover: false)
+                && WindowTitlebarHitPolicy.isObscuredByInteractiveHit(
+                    candidatePID: 500, candidateWindowID: 1001,
+                    hitPID: 500, hitWindowID: 1001, hitIsMenuOrPopover: true)
+                && WindowTitlebarHitPolicy.isObscuredByInteractiveHit(
+                    candidatePID: 500, candidateWindowID: 1001,
+                    hitPID: 500, hitWindowID: 9999, hitIsMenuOrPopover: false),
+            "O17d AX hit belonging to NotificationCenter/other app, menu/popover, or different window obscures titlebar")
+        expect(
+            !WindowTitlebarHitPolicy.isObscuredByInteractiveHit(
+                candidatePID: 500, candidateWindowID: 1001,
+                hitPID: 500, hitWindowID: 1001, hitIsMenuOrPopover: false)
+                && WindowTitlebarHitPolicy.isSystemChromeOwner("Notification Center")
+                && !WindowTitlebarHitPolicy.isSystemChromeOwner("Safari"),
+            "O17e matching app window titlebar passes cleanly while system chrome owners are excluded")
     }
 }

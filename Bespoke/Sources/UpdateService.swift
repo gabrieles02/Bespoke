@@ -79,7 +79,7 @@ final class UpdateService {
     private var observers: [UUID: () -> Void] = [:]
 
     var currentVersion: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.4.7"
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.4.8"
     }
 
     var feedbackURL: URL {
@@ -379,6 +379,21 @@ final class UpdateService {
 
     /// Bundled release notes shown immediately offline or before the first GitHub fetch completes.
     static let bundledFallbackReleases: [ReleaseNote] = [
+        ReleaseNote(
+            tagName: "v1.4.8",
+            version: "1.4.8",
+            title: "Bespoke 1.4.8",
+            publishedDate: nil,
+            body: """
+            ## Improvements
+            - Turned off the built-in display immediately when closing the lid in Closed-Lid Keep Awake
+
+            ## Fixes
+            - Fixed window management activating when swiping to dismiss macOS notifications
+            """,
+            htmlURL: "https://github.com/\(repoOwner)/\(repoName)/releases/tag/v1.4.8",
+            downloadURL: nil
+        ),
         ReleaseNote(
             tagName: "v1.4.7",
             version: "1.4.7",

@@ -1456,3 +1456,71 @@ enum WindowSpaceHelper {
         return CGPoint(x: fallbackX.rounded(), y: fallbackY.rounded())
     }
 }
+
+/// Pure hit-testing guard so titlebar window gestures never steal two-finger swipes from
+/// macOS Notification banners, Control Center, Spotlight, menus, popovers, or floating panels
+/// while still passing cleanly through click-through notch/HUD overlays.
+enum WindowTitlebarHitPolicy {
+    static let systemChromeOwners: Set<String> = [
+        "Dock", "Window Server", "WindowManager",
+        "Control Center", "Control Centre", "ControlCenter",
+        "Notification Center", "Notification Centre", "NotificationCenter",
+        "UserNotificationCenter", "SystemUIServer",
+        "Spotlight", "Text Input Menu", "Control Strip",
+    ]
+
+    static let notificationOwners: Set<String> = [
+        "Notification Center", "Notification Centre", "NotificationCenter",
+        "UserNotificationCenter",
+    ]
+
+    static func isSystemChromeOwner(_ owner: String?) -> Bool {
+        guard let owner else { return false }
+        return systemChromeOwners.contains(owner)
+    }
+
+    /// Catches compact floating Notification Center banners in `CGWindowList` even during
+    /// slide-in/out animations, while ignoring tall/full-screen transparent host containers
+    /// (which are instead resolved pixel-accurately by `AXUIElementCopyElementAtPosition`).
+    static func isBlockingNotificationOverlay(
+        layer: Int,
+        alpha: Double,
+        owner: String?,
+        bounds: CGRect,
+        cursor: CGPoint
+    ) -> Bool {
+        guard layer > 0, alpha >= 0.05, let owner, notificationOwners.contains(owner) else {
+            return false
+        }
+        guard bounds.width >= 40, bounds.height >= 24,
+            bounds.width <= 560, bounds.height <= 460
+        else {
+            return false
+        }
+        return bounds.contains(cursor)
+    }
+
+    /// Returns true when the topmost interactive Accessibility element at the cursor belongs
+    /// to another process (e.g. Notification Center, Control Center, Spotlight, PiP, popovers),
+    /// an open menu/popover, or a different window of the same app covering the candidate titlebar.
+    static func isObscuredByInteractiveHit(
+        candidatePID: pid_t,
+        candidateWindowID: CGWindowID,
+        hitPID: pid_t?,
+        hitWindowID: CGWindowID?,
+        hitIsMenuOrPopover: Bool
+    ) -> Bool {
+        if let hitPID, hitPID != candidatePID {
+            return true
+        }
+        if hitIsMenuOrPopover {
+            return true
+        }
+        if candidateWindowID != 0, let hitWindowID, hitWindowID != 0,
+            hitWindowID != candidateWindowID
+        {
+            return true
+        }
+        return false
+    }
+}

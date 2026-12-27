@@ -1035,6 +1035,55 @@ private final class WindowGestureWorker: @unchecked Sendable {
         return false
     }
 
+    private func isAXMenuOrPopoverElement(_ element: AXUIElement) -> Bool {
+        var current = element
+        for _ in 0..<6 {
+            if let role = AXHelpers.string(current, kAXRoleAttribute as CFString) {
+                if role == (kAXMenuRole as String)
+                    || role == (kAXMenuItemRole as String)
+                    || role == (kAXMenuBarRole as String)
+                    || role == (kAXMenuBarItemRole as String)
+                    || role == (kAXPopoverRole as String)
+                {
+                    return true
+                }
+                if role == (kAXDockItemRole as String)
+                    || role == (kAXListRole as String)
+                    || role == (kAXWindowRole as String)
+                {
+                    return false
+                }
+            }
+            guard let parent = AXHelpers.element(current, kAXParentAttribute as CFString) else {
+                break
+            }
+            current = parent
+        }
+        return false
+    }
+
+    private func axWindow(containing element: AXUIElement) -> AXUIElement? {
+        if let win = AXHelpers.element(element, kAXWindowAttribute as CFString) {
+            return win
+        }
+        var current = element
+        for _ in 0..<8 {
+            if let role = AXHelpers.string(current, kAXRoleAttribute as CFString),
+                role == (kAXWindowRole as String)
+                    || role == (kAXSheetRole as String)
+                    || role == (kAXPopoverRole as String)
+                    || role == (kAXDrawerRole as String)
+            {
+                return current
+            }
+            guard let parent = AXHelpers.element(current, kAXParentAttribute as CFString) else {
+                break
+            }
+            current = parent
+        }
+        return nil
+    }
+
     private func resolveTitlebarWindow(
         at cursor: CGPoint, windowList cfList: CFArray
     ) -> ResolvedWindow? {
@@ -1042,8 +1091,21 @@ private final class WindowGestureWorker: @unchecked Sendable {
         for i in 0..<count {
             guard let ptr = CFArrayGetValueAtIndex(cfList, i) else { continue }
             let info = unsafeBitCast(ptr, to: CFDictionary.self)
-            guard Self.cfInt(info, kCGWindowLayer) == 0 else { continue }
-            if let alpha = Self.cfDouble(info, kCGWindowAlpha), alpha < 0.05 { continue }
+            guard let layer = Self.cfInt(info, kCGWindowLayer) else { continue }
+            let alpha = Self.cfDouble(info, kCGWindowAlpha) ?? 1.0
+            let owner = Self.cfString(info, kCGWindowOwnerName)
+
+            if layer > 0 {
+                if let bounds = Self.cfBounds(info),
+                    WindowTitlebarHitPolicy.isBlockingNotificationOverlay(
+                        layer: layer, alpha: alpha, owner: owner, bounds: bounds, cursor: cursor)
+                {
+                    return nil
+                }
+                continue
+            }
+            guard layer == 0, alpha >= 0.05 else { continue }
+            if WindowTitlebarHitPolicy.isSystemChromeOwner(owner) { continue }
             guard
                 let bounds = Self.cfBounds(info),
                 bounds.width >= 120, bounds.height >= 80,
@@ -1056,6 +1118,30 @@ private final class WindowGestureWorker: @unchecked Sendable {
             guard yFromTop >= -2 && yFromTop <= 58 else { return nil }
 
             let cgWindowID = CGWindowID(Self.cfInt(info, kCGWindowNumber) ?? 0)
+
+            // Verify via WindowServer's interactive AX hit-test that no Notification banner,
+            // Control Center / Spotlight / menu / popover / floating panel is receiving input
+            // above this titlebar (click-through notch/HUD overlays pass straight through).
+            var sysHit: AXUIElement?
+            let hasSysHit =
+                AXUIElementCopyElementAtPosition(
+                    systemWide, Float(cursor.x), Float(cursor.y), &sysHit) == .success
+            if hasSysHit, let sysEl = sysHit {
+                var rawPID: pid_t = 0
+                let hitPID: pid_t? =
+                    AXUIElementGetPid(sysEl, &rawPID) == .success ? rawPID : nil
+                let hitWinID: CGWindowID? =
+                    axWindow(containing: sysEl).map { AXHelpers.windowID(of: $0) }
+                if WindowTitlebarHitPolicy.isObscuredByInteractiveHit(
+                    candidatePID: pid,
+                    candidateWindowID: cgWindowID,
+                    hitPID: hitPID,
+                    hitWindowID: hitWinID,
+                    hitIsMenuOrPopover: isAXMenuOrPopoverElement(sysEl)
+                ) {
+                    return nil
+                }
+            }
 
             if pid == selfPID {
                 guard yFromTop <= 42 else { return nil }
@@ -1073,7 +1159,9 @@ private final class WindowGestureWorker: @unchecked Sendable {
                 )
             }
 
-            if yFromTop > 44 && !isAXTitlebar(at: cursor) { return nil }
+            if yFromTop > 44 {
+                guard let sysEl = sysHit, isAXTitlebar(element: sysEl) else { return nil }
+            }
 
             let axWin = matchAXWindow(pid: pid, windowID: cgWindowID, bounds: bounds)
             let frame = axWin.flatMap(AXHelpers.frame(of:)) ?? bounds
@@ -1098,12 +1186,8 @@ private final class WindowGestureWorker: @unchecked Sendable {
         return nil
     }
 
-    private func isAXTitlebar(at point: CGPoint) -> Bool {
-        var el: AXUIElement?
-        guard AXUIElementCopyElementAtPosition(systemWide, Float(point.x), Float(point.y), &el)
-            == .success,
-            var current = el
-        else { return false }
+    private func isAXTitlebar(element: AXUIElement) -> Bool {
+        var current = element
         for _ in 0..<8 {
             if let role = AXHelpers.string(current, kAXRoleAttribute as CFString) {
                 if role == "AXTitleBar" || role == (kAXToolbarRole as String) { return true }
