@@ -1697,5 +1697,67 @@ struct EdgeCases {
                 && WindowTitlebarHitPolicy.isSystemChromeOwner("Notification Center")
                 && !WindowTitlebarHitPolicy.isSystemChromeOwner("Safari"),
             "O17e matching app window titlebar passes cleanly while system chrome owners are excluded")
+
+        // O18: Mission Control gesture detection & window thumbnail resolution helpers
+        expect(
+            MissionControlHitPolicy.isMissionControlOverlayWindow(
+                owner: "WindowManager", name: "MissionControlShield-1", layer: 20, alpha: 1.0,
+                bounds: CGRect(x: 0, y: 0, width: 1710, height: 1112))
+                && !MissionControlHitPolicy.isMissionControlOverlayWindow(
+                    owner: "WindowManager", name: "Wallpaper", layer: -2147483624, alpha: 1.0,
+                    bounds: CGRect(x: 0, y: 0, width: 1710, height: 1112))
+                && !MissionControlHitPolicy.isMissionControlOverlayWindow(
+                    owner: "Dock", name: "", layer: 20, alpha: 1.0,
+                    bounds: CGRect(x: 0, y: 1040, width: 1710, height: 72)),
+            "O18a detects WindowManager Mission Control shield while ignoring desktop wallpaper and normal Dock bar")
+        expect(
+            MissionControlHitPolicy.isSpacesBarElement(identifier: "mc.spaces.list", roleDescription: nil)
+                && MissionControlHitPolicy.isSpacesBarElement(
+                    identifier: "ExportedMissionControlAddSpaceButton", roleDescription: nil)
+                && !MissionControlHitPolicy.isSpacesBarElement(
+                    identifier: "com.apple.Safari.space.2", roleDescription: "window"),
+            "O18b excludes Spaces bar controls while keeping Mission Control window thumbnails")
+        expect(
+            MissionControlHitPolicy.parseBundleID(fromIdentifier: "com.apple.Safari.space.3")
+                == "com.apple.Safari"
+                && MissionControlHitPolicy.parseBundleID(fromIdentifier: "com.t3tools.t3code.space.12")
+                    == "com.t3tools.t3code"
+                && MissionControlHitPolicy.parseBundleID(fromIdentifier: "mc.display") == nil
+                && MissionControlHitPolicy.parseBundleID(fromIdentifier: "com.apple.WindowManager.space.1")
+                    == nil,
+            "O18c parses macOS 27 Mission Control <bundleID>.space.<id> thumbnail identifiers cleanly")
+        let mcApps = [
+            DockAppCandidate(
+                pid: 642, bundleURLPath: nil, resolvedBundleURLPath: nil,
+                bundleIdentifier: "com.apple.WindowManager", localizedName: "WindowManager",
+                isRegularApp: false),
+            DockAppCandidate(
+                pid: 1200, bundleURLPath: nil, resolvedBundleURLPath: nil,
+                bundleIdentifier: "com.apple.Safari", localizedName: "Safari",
+                isRegularApp: true),
+            DockAppCandidate(
+                pid: 1300, bundleURLPath: nil, resolvedBundleURLPath: nil,
+                bundleIdentifier: "com.t3tools.t3code", localizedName: "T3 Code",
+                isRegularApp: true),
+        ]
+        expect(
+            MissionControlHitPolicy.matchRunningAppPID(
+                bundleID: "com.t3tools.t3code", title: "Bespoke", description: "T3 Code",
+                candidates: mcApps) == 1300
+                && MissionControlHitPolicy.matchRunningAppPID(
+                    bundleID: nil, title: "Safari", description: nil, candidates: mcApps) == 1200
+                && MissionControlHitPolicy.matchRunningAppPID(
+                    bundleID: "com.apple.WindowManager", title: nil, description: nil,
+                    candidates: mcApps) == nil,
+            "O18d matches running apps by bundleID/name while rejecting WindowManager")
+        resetDefaults()
+        var mcCfg = SettingsStore().windowGestureConfig
+        expect(mcCfg.missionControlGesturesEnabled, "O18e missionControlGesturesEnabled defaults to true")
+        mcCfg.missionControlGesturesEnabled = false
+        let mcStore = SettingsStore()
+        mcStore.setWindowGestureConfig(mcCfg)
+        expect(
+            !SettingsStore().windowGestureConfig.missionControlGesturesEnabled,
+            "O18f missionControlGesturesEnabled persists cleanly across relaunch")
     }
 }

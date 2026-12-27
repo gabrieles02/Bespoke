@@ -127,6 +127,8 @@ private final class WindowGestureWorker: @unchecked Sendable {
     private var cachedScreens: [CGRect] = []
     private var cachedDockPID: pid_t = 0
     private var cachedDockAXApp: AXUIElement?
+    private var cachedWindowManagerPID: pid_t = 0
+    private var cachedWindowManagerAXApp: AXUIElement?
     private var cancelWorkItem: DispatchWorkItem?
     private var lastSyncedFastPhase: FastPhase = .idle
     private var phase: Phase = .idle {
@@ -188,6 +190,7 @@ private final class WindowGestureWorker: @unchecked Sendable {
     private enum ResolvedTarget {
         case window(ResolvedWindow)
         case dockApp(pid: pid_t)
+        case missionControlWindow(pid: pid_t, windowID: CGWindowID, axWindow: AXUIElement?)
 
         var window: ResolvedWindow? {
             if case .window(let w) = self { return w }
@@ -200,6 +203,8 @@ private final class WindowGestureWorker: @unchecked Sendable {
                 return w.windowID
             case .dockApp(let pid):
                 return 0x8000_0000 | (UInt32(bitPattern: pid) & 0x7FFF_FFFF)
+            case .missionControlWindow(let pid, let wid, _):
+                return wid != 0 ? wid : (0x4000_0000 | (UInt32(bitPattern: pid) & 0x3FFF_FFFF))
             }
         }
     }
@@ -379,7 +384,7 @@ private final class WindowGestureWorker: @unchecked Sendable {
                 return .none
             }
             return resolved
-        case .dockApp:
+        case .dockApp, .missionControlWindow:
             return config.resolveDockBinding(for: gesture, heldModifiers: heldModifiers)
         }
     }
@@ -873,10 +878,299 @@ private final class WindowGestureWorker: @unchecked Sendable {
         if config.dockGesturesEnabled, let dockPID = resolveDockApp(at: cursor, windowList: cfList) {
             return .dockApp(pid: dockPID)
         }
+        if isMissionControlActive(windowList: cfList) {
+            guard config.missionControlGesturesEnabled else { return nil }
+            return resolveMissionControlTarget(at: cursor, windowList: cfList)
+        }
         if let window = resolveTitlebarWindow(at: cursor, windowList: cfList) {
             return .window(window)
         }
         return nil
+    }
+
+    // MARK: - Mission Control / App Exposé Hit-Testing
+
+    private func isMissionControlActive(windowList cfList: CFArray) -> Bool {
+        let count = CFArrayGetCount(cfList)
+        for i in 0..<count {
+            guard let ptr = CFArrayGetValueAtIndex(cfList, i) else { continue }
+            let info = unsafeBitCast(ptr, to: CFDictionary.self)
+            guard let layer = Self.cfInt(info, kCGWindowLayer) else { continue }
+            if layer <= 0 { break }
+            let alpha = Self.cfDouble(info, kCGWindowAlpha) ?? 1.0
+            let owner = Self.cfString(info, kCGWindowOwnerName)
+            let name = Self.cfString(info, kCGWindowName)
+            guard let bounds = Self.cfBounds(info) else { continue }
+            if MissionControlHitPolicy.isMissionControlOverlayWindow(
+                owner: owner, name: name, layer: layer, alpha: alpha, bounds: bounds)
+            {
+                return true
+            }
+        }
+        return false
+    }
+
+    private func ensureMissionControlAXApps() -> (wm: (pid_t, AXUIElement)?, dock: (pid_t, AXUIElement)?) {
+        var wmRes: (pid_t, AXUIElement)?
+        if cachedWindowManagerPID != 0,
+            NSRunningApplication(processIdentifier: cachedWindowManagerPID) != nil,
+            let ax = cachedWindowManagerAXApp
+        {
+            wmRes = (cachedWindowManagerPID, ax)
+        } else if let app = NSRunningApplication.runningApplications(
+            withBundleIdentifier: "com.apple.WindowManager").first
+        {
+            let pid = app.processIdentifier
+            let ax = AXUIElementCreateApplication(pid)
+            AXUIElementSetMessagingTimeout(ax, 0.12)
+            cachedWindowManagerPID = pid
+            cachedWindowManagerAXApp = ax
+            wmRes = (pid, ax)
+        }
+
+        var dockRes: (pid_t, AXUIElement)?
+        if cachedDockPID != 0,
+            NSRunningApplication(processIdentifier: cachedDockPID) != nil,
+            let ax = cachedDockAXApp
+        {
+            dockRes = (cachedDockPID, ax)
+        } else if let app = NSRunningApplication.runningApplications(
+            withBundleIdentifier: "com.apple.dock").first
+        {
+            let pid = app.processIdentifier
+            let ax = AXUIElementCreateApplication(pid)
+            AXUIElementSetMessagingTimeout(ax, 0.12)
+            cachedDockPID = pid
+            cachedDockAXApp = ax
+            dockRes = (pid, ax)
+        }
+        return (wmRes, dockRes)
+    }
+
+    private func resolveMissionControlTarget(
+        at cursor: CGPoint, windowList cfList: CFArray
+    ) -> ResolvedTarget? {
+        let apps = ensureMissionControlAXApps()
+        let wmPID = apps.wm?.0 ?? 0
+        let dockPID = apps.dock?.0 ?? 0
+
+        let runningCandidates: [DockAppCandidate] = NSWorkspace.shared.runningApplications.map { app in
+            DockAppCandidate(
+                pid: app.processIdentifier,
+                bundleURLPath: app.bundleURL?.standardizedFileURL.path,
+                resolvedBundleURLPath: nil,
+                bundleIdentifier: app.bundleIdentifier,
+                localizedName: app.localizedName,
+                isRegularApp: app.activationPolicy == .regular
+            )
+        }
+
+        // Strategy 1: Direct AX hit-test against WindowManager (macOS 27+), systemWide, then Dock (macOS 26).
+        let probeRoots: [AXUIElement] = [apps.wm?.1, systemWide, apps.dock?.1].compactMap { $0 }
+        var firstDiagHit: AXUIElement?
+        for root in probeRoots {
+            var hit: AXUIElement?
+            guard
+                AXUIElementCopyElementAtPosition(root, Float(cursor.x), Float(cursor.y), &hit)
+                    == .success,
+                let hitEl = hit
+            else { continue }
+            if firstDiagHit == nil { firstDiagHit = hitEl }
+            if let resolved = resolveMissionControlElementChain(
+                hitEl, wmPID: wmPID, dockPID: dockPID,
+                windowList: cfList, runningCandidates: runningCandidates)
+            {
+                return resolved
+            }
+        }
+
+        // Strategy 2: Bounded AX tree walk over WindowManager / Dock display overview children
+        // (handles macOS versions where AXUIElementCopyElementAtPosition lands on an outer group).
+        for root in [apps.wm?.1, apps.dock?.1].compactMap({ $0 }) {
+            let matches = collectMissionControlThumbnails(at: cursor, under: root)
+            for el in matches {
+                if let resolved = resolveMissionControlElementChain(
+                    el, wmPID: wmPID, dockPID: dockPID,
+                    windowList: cfList, runningCandidates: runningCandidates)
+                {
+                    return resolved
+                }
+            }
+        }
+
+        if let diag = firstDiagHit {
+            let role = AXHelpers.string(diag, kAXRoleAttribute as CFString) ?? "?"
+            let ident = AXHelpers.string(diag, "AXIdentifier" as CFString) ?? ""
+            let title = AXHelpers.string(diag, kAXTitleAttribute as CFString) ?? ""
+            let desc = AXHelpers.string(diag, kAXDescriptionAttribute as CFString) ?? ""
+            var hitPID: pid_t = 0
+            _ = AXUIElementGetPid(diag, &hitPID)
+            NSLog(
+                "Bespoke: Mission Control hit miss at (%.0f,%.0f) pid=%d role=%@ id=%@ title=%@ desc=%@",
+                cursor.x, cursor.y, hitPID, role, ident, title, desc)
+        }
+        return nil
+    }
+
+    private func collectMissionControlThumbnails(
+        at cursor: CGPoint, under root: AXUIElement
+    ) -> [AXUIElement] {
+        var found: [(area: CGFloat, element: AXUIElement)] = []
+        var stack: [(el: AXUIElement, depth: Int)] = [(root, 0)]
+        var visited = 0
+
+        while let (node, depth) = stack.popLast(), visited < 180 {
+            visited += 1
+            let ident = AXHelpers.string(node, "AXIdentifier" as CFString)
+            let roleDesc = AXHelpers.string(node, kAXRoleDescriptionAttribute as CFString)
+            if MissionControlHitPolicy.isSpacesBarElement(
+                identifier: ident, roleDescription: roleDesc)
+            {
+                continue
+            }
+
+            if depth > 0, let frame = AXHelpers.frame(of: node), frame.contains(cursor) {
+                if frame.width >= 36 && frame.height >= 36 {
+                    let isFullDisplay = cachedScreens.contains { screen in
+                        frame.width >= screen.width * 0.96 && frame.height >= screen.height * 0.96
+                    }
+                    if !isFullDisplay {
+                        found.append((frame.width * frame.height, node))
+                    }
+                }
+            }
+
+            guard depth < 5 else { continue }
+            var childrenObj: AnyObject?
+            if AXUIElementCopyAttributeValue(node, kAXChildrenAttribute as CFString, &childrenObj)
+                == .success,
+                let children = childrenObj as? [AXUIElement]
+            {
+                for child in children.reversed() {
+                    stack.append((child, depth + 1))
+                }
+            }
+        }
+
+        return found.sorted { $0.area < $1.area }.map(\.element)
+    }
+
+    private func resolveMissionControlElementChain(
+        _ element: AXUIElement,
+        wmPID: pid_t,
+        dockPID: pid_t,
+        windowList cfList: CFArray,
+        runningCandidates: [DockAppCandidate]
+    ) -> ResolvedTarget? {
+        var current: AXUIElement? = element
+        for _ in 0..<4 {
+            guard let node = current else { break }
+            let ident = AXHelpers.string(node, "AXIdentifier" as CFString)
+            let roleDesc = AXHelpers.string(node, kAXRoleDescriptionAttribute as CFString)
+            if MissionControlHitPolicy.isSpacesBarElement(
+                identifier: ident, roleDescription: roleDesc)
+            {
+                return nil
+            }
+
+            // 1. If the hit element itself already belongs to a real app (not WindowManager / Dock).
+            var nodePID: pid_t = 0
+            if AXUIElementGetPid(node, &nodePID) == .success,
+                nodePID != 0, nodePID != wmPID, nodePID != dockPID
+            {
+                let win = axWindow(containing: node)
+                let wid = win.map { AXHelpers.windowID(of: $0) } ?? AXHelpers.windowID(of: node)
+                return .missionControlWindow(pid: nodePID, windowID: wid, axWindow: win)
+            }
+
+            // 2. Direct AXWindow attribute pointing to the real application window.
+            if let linkedWin = AXHelpers.element(node, kAXWindowAttribute as CFString) {
+                var targetPID: pid_t = 0
+                if AXUIElementGetPid(linkedWin, &targetPID) == .success,
+                    targetPID != 0, targetPID != wmPID, targetPID != dockPID
+                {
+                    let wid = AXHelpers.windowID(of: linkedWin)
+                    return .missionControlWindow(pid: targetPID, windowID: wid, axWindow: linkedWin)
+                }
+            }
+
+            // 3. Explicit window ID attribute (`AXWindowID` / `wid` / `_AXUIElementGetWindow`).
+            let candidateWIDs: [CGWindowID] = [
+                AXHelpers.uint32(node, "AXWindowID" as CFString) ?? 0,
+                AXHelpers.uint32(node, "wid" as CFString) ?? 0,
+                AXHelpers.windowID(of: node),
+            ]
+            for wid in candidateWIDs where wid != 0 {
+                if let resolved = resolveWindowByID(
+                    wid, excludingPIDs: [wmPID, dockPID], fallbackList: cfList)
+                {
+                    return resolved
+                }
+            }
+
+            // 4. macOS 27 `AXIdentifier` (`<bundleID>.space.<id>`) + `AXTitle` / `AXDescription`.
+            let bundleID = MissionControlHitPolicy.parseBundleID(fromIdentifier: ident)
+            let title = AXHelpers.string(node, kAXTitleAttribute as CFString)
+            let desc = AXHelpers.string(node, kAXDescriptionAttribute as CFString)
+            if let targetPID = MissionControlHitPolicy.matchRunningAppPID(
+                bundleID: bundleID, title: title, description: desc, candidates: runningCandidates)
+            {
+                let matchedWin = matchMissionControlAXWindow(pid: targetPID, title: title)
+                let wid = matchedWin.map { AXHelpers.windowID(of: $0) } ?? 0
+                return .missionControlWindow(pid: targetPID, windowID: wid, axWindow: matchedWin)
+            }
+
+            current = AXHelpers.element(node, kAXParentAttribute as CFString)
+        }
+        return nil
+    }
+
+    private func resolveWindowByID(
+        _ wid: CGWindowID,
+        excludingPIDs: Set<pid_t>,
+        fallbackList: CFArray
+    ) -> ResolvedTarget? {
+        func extract(from list: CFArray) -> (pid_t, CGRect)? {
+            let count = CFArrayGetCount(list)
+            for i in 0..<count {
+                guard let ptr = CFArrayGetValueAtIndex(list, i) else { continue }
+                let info = unsafeBitCast(ptr, to: CFDictionary.self)
+                guard let num = Self.cfInt(info, kCGWindowNumber), CGWindowID(num) == wid,
+                    let pidVal = Self.cfInt(info, kCGWindowOwnerPID)
+                else { continue }
+                let pid = pid_t(pidVal)
+                guard !excludingPIDs.contains(pid) else { return nil }
+                return (pid, Self.cfBounds(info) ?? .zero)
+            }
+            return nil
+        }
+
+        let found: (pid_t, CGRect)? =
+            extract(from: fallbackList)
+            ?? CGWindowListCopyWindowInfo([.optionIncludingWindow], wid).flatMap { extract(from: $0) }
+        guard let (pid, bounds) = found else { return nil }
+        let axWin = matchAXWindow(pid: pid, windowID: wid, bounds: bounds)
+        return .missionControlWindow(pid: pid, windowID: wid, axWindow: axWin)
+    }
+
+    private func matchMissionControlAXWindow(pid: pid_t, title: String?) -> AXUIElement? {
+        let windows = dockCandidateWindows(for: pid)
+        if let title, !title.isEmpty {
+            if let exact = windows.first(where: {
+                AXHelpers.string($0, kAXTitleAttribute as CFString) == title
+            }) {
+                return exact
+            }
+            if let partial = windows.first(where: {
+                guard let wt = AXHelpers.string($0, kAXTitleAttribute as CFString), !wt.isEmpty
+                else { return false }
+                return wt.localizedCaseInsensitiveContains(title)
+                    || title.localizedCaseInsensitiveContains(wt)
+            }) {
+                return partial
+            }
+        }
+        return windows.first(where: { !isWindowMinimized($0) }) ?? windows.first
     }
 
     private func resolveDockApp(at cursor: CGPoint, windowList: CFArray) -> pid_t? {
@@ -1317,8 +1611,78 @@ private final class WindowGestureWorker: @unchecked Sendable {
         switch target {
         case .dockApp(let pid):
             executeDockActionLocked(action, pid: pid)
+        case .missionControlWindow(let pid, let wid, let axWin):
+            executeMissionControlActionLocked(action, pid: pid, windowID: wid, axWindow: axWin)
         case .window(let window):
             executeWindowDeferredActionLocked(action, on: window)
+        }
+    }
+
+    private func executeMissionControlActionLocked(
+        _ action: WindowGestureAction,
+        pid: pid_t,
+        windowID: CGWindowID,
+        axWindow: AXUIElement?
+    ) {
+        if pid == selfPID {
+            DispatchQueue.main.async {
+                let matched =
+                    (windowID != 0
+                        ? NSApp.windows.first(where: { $0.windowNumber == Int(windowID) })
+                        : nil)
+                    ?? NSApp.keyWindow
+                    ?? NSApp.windows.first(where: { $0.isVisible })
+                switch action {
+                case .closeWindow: matched?.performClose(nil)
+                case .minimize, .restoreOrMinimize: matched?.miniaturize(nil)
+                case .hideApp, .restoreOrHide: NSApp.hide(nil)
+                case .quitApp: NSApp.terminate(nil)
+                case .toggleFullscreen: matched?.toggleFullScreen(nil)
+                default: break
+                }
+            }
+            return
+        }
+
+        switch action {
+        case .quitApp:
+            DispatchQueue.main.async { NSRunningApplication(processIdentifier: pid)?.terminate() }
+
+        case .hideApp, .restoreOrHide:
+            hideApplication(pid: pid)
+
+        case .closeWindow:
+            if let axWindow,
+                let closeBtn = AXHelpers.element(axWindow, kAXCloseButtonAttribute as CFString)
+            {
+                AXUIElementSetMessagingTimeout(axWindow, 0.20)
+                _ = AXUIElementPerformAction(closeBtn, kAXPressAction as CFString)
+            } else {
+                executeDockActionLocked(.closeWindow, pid: pid)
+            }
+
+        case .minimize, .restoreOrMinimize:
+            if let axWindow {
+                AXUIElementSetMessagingTimeout(axWindow, 0.20)
+                if AXUIElementSetAttributeValue(
+                    axWindow, kAXMinimizedAttribute as CFString, kCFBooleanTrue) != .success,
+                    let minBtn = AXHelpers.element(axWindow, kAXMinimizeButtonAttribute as CFString)
+                {
+                    _ = AXUIElementPerformAction(minBtn, kAXPressAction as CFString)
+                }
+            } else {
+                executeDockActionLocked(.minimize, pid: pid)
+            }
+
+        case .toggleFullscreen:
+            if let axWindow {
+                performToggleFullscreen(on: axWindow, pid: pid, unminimizeFirst: true)
+            } else {
+                toggleDockFullscreenLocked(pid: pid)
+            }
+
+        default:
+            break
         }
     }
 

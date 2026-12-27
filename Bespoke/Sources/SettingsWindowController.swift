@@ -539,7 +539,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         glyph.imageScaling = .scaleProportionallyDown
         glyph.translatesAutoresizingMaskIntoConstraints = false
 
-        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.4.8"
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.4.9"
         let nameLbl = NSTextField(labelWithString: "Bespoke")
         nameLbl.font = .systemFont(ofSize: 13, weight: .medium)
         nameLbl.textColor = .labelColor
@@ -952,6 +952,18 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             isNewFeature: store.isFeatureRowNew(
                 "windows.dockGestures", inSectionRawValue: SettingsSection.windows.rawValue)
         )
+
+        let mcGesturesToggle = SettingsToggleRow(title: "Mission Control gestures")
+        mcGesturesToggle.isOn = gestures.missionControlGesturesEnabled
+        mcGesturesToggle.toolTip =
+            "Use your Quit, Hide, Minimize, Close, and Full Screen gestures directly over windows in Mission Control."
+        mcGesturesToggle.onToggle = { [weak self] on in
+            guard let self else { return }
+            var next = self.store.windowGestureConfig
+            next.missionControlGesturesEnabled = on
+            self.store.setWindowGestureConfig(next)
+        }
+        behaviorCard.addRow(mcGesturesToggle)
 
         let sensRow = SettingsSliderRow(
             title: "Sensitivity", min: 0, max: Double(GestureSensitivity.allCases.count - 1),

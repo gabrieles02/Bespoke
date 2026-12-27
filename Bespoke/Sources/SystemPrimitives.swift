@@ -115,26 +115,48 @@ enum AXHelpers {
         return unsafeDowncast(cf, to: AXUIElement.self)
     }
 
+    nonisolated static func uint32(_ element: AXUIElement, _ attribute: CFString) -> UInt32? {
+        var value: AnyObject?
+        guard AXUIElementCopyAttributeValue(element, attribute, &value) == .success,
+            let num = value as? NSNumber
+        else { return nil }
+        let v = num.int64Value
+        return v > 0 && v <= Int64(UInt32.max) ? UInt32(v) : nil
+    }
+
     nonisolated static func frame(of element: AXUIElement) -> CGRect? {
         var posObj: AnyObject?
         var sizeObj: AnyObject?
-        guard
-            AXUIElementCopyAttributeValue(
-                element, kAXPositionAttribute as CFString, &posObj) == .success,
+        if AXUIElementCopyAttributeValue(
+            element, kAXPositionAttribute as CFString, &posObj) == .success,
             AXUIElementCopyAttributeValue(
                 element, kAXSizeAttribute as CFString, &sizeObj) == .success,
             let posCF = posObj, let sizeCF = sizeObj,
             CFGetTypeID(posCF) == AXValueGetTypeID(),
             CFGetTypeID(sizeCF) == AXValueGetTypeID()
-        else { return nil }
-        let posVal = unsafeDowncast(posCF, to: AXValue.self)
-        let sizeVal = unsafeDowncast(sizeCF, to: AXValue.self)
-        var origin = CGPoint.zero
-        var size = CGSize.zero
-        guard AXValueGetValue(posVal, .cgPoint, &origin),
-            AXValueGetValue(sizeVal, .cgSize, &size)
-        else { return nil }
-        return CGRect(origin: origin, size: size)
+        {
+            let posVal = unsafeDowncast(posCF, to: AXValue.self)
+            let sizeVal = unsafeDowncast(sizeCF, to: AXValue.self)
+            var origin = CGPoint.zero
+            var size = CGSize.zero
+            if AXValueGetValue(posVal, .cgPoint, &origin),
+                AXValueGetValue(sizeVal, .cgSize, &size)
+            {
+                return CGRect(origin: origin, size: size)
+            }
+        }
+        var frameObj: AnyObject?
+        if AXUIElementCopyAttributeValue(element, "AXFrame" as CFString, &frameObj) == .success,
+            let frameCF = frameObj,
+            CFGetTypeID(frameCF) == AXValueGetTypeID()
+        {
+            let frameVal = unsafeDowncast(frameCF, to: AXValue.self)
+            var rect = CGRect.zero
+            if AXValueGetValue(frameVal, .cgRect, &rect) {
+                return rect
+            }
+        }
+        return nil
     }
 
     nonisolated static func setPosition(_ element: AXUIElement, _ point: CGPoint) {

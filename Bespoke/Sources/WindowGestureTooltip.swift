@@ -46,8 +46,12 @@ final class WindowGestureTooltip {
         panel.ignoresMouseEvents = true
         panel.isRestorable = false
         panel.animationBehavior = .none
-        panel.level = .screenSaver
-        panel.collectionBehavior = [.canJoinAllSpaces, .transient, .ignoresCycle, .fullScreenAuxiliary]
+        // Place just below the hardware cursor and omit `.transient` (which hides panels during
+        // Mission Control / Exposé) so the gesture tooltip renders crisply above Mission Control.
+        panel.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.cursorWindow)) - 2)
+        panel.collectionBehavior = [
+            .canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenAuxiliary,
+        ]
 
         let canvas = TooltipCanvasView(frame: NSRect(origin: .zero, size: Self.tooltipSize))
         canvas.autoresizingMask = [.width, .height]

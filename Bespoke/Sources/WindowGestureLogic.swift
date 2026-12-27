@@ -707,6 +707,7 @@ struct ResolvedWindowGesture: Equatable, Sendable {
 struct WindowGestureConfig: Equatable, Codable, Sendable {
     var enabled: Bool = true
     var dockGesturesEnabled: Bool = true
+    var missionControlGesturesEnabled: Bool = true
     var sensitivity: GestureSensitivity = .verySnappy
     var cancelTimeoutSeconds: Double = 1.0
     var showTooltips: Bool = true
@@ -740,6 +741,8 @@ struct WindowGestureConfig: Equatable, Codable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
         dockGesturesEnabled = try c.decodeIfPresent(Bool.self, forKey: .dockGesturesEnabled) ?? true
+        missionControlGesturesEnabled =
+            try c.decodeIfPresent(Bool.self, forKey: .missionControlGesturesEnabled) ?? true
         sensitivity = try c.decodeIfPresent(GestureSensitivity.self, forKey: .sensitivity) ?? .verySnappy
         cancelTimeoutSeconds = try c.decodeIfPresent(Double.self, forKey: .cancelTimeoutSeconds) ?? 1.0
         showTooltips = try c.decodeIfPresent(Bool.self, forKey: .showTooltips) ?? true
@@ -1522,5 +1525,116 @@ enum WindowTitlebarHitPolicy {
             return true
         }
         return false
+    }
+}
+
+/// Pure helpers for detecting Mission Control / App Exposé and resolving hovered window
+/// thumbnails across both macOS 27+ (`WindowManager`) and macOS 26 (`Dock`).
+enum MissionControlHitPolicy {
+    static let ignoredBundleIDs: Set<String> = [
+        "com.apple.WindowManager",
+        "com.apple.dock",
+        "com.apple.loginwindow",
+    ]
+
+    /// Detects active Mission Control / App Exposé overlay windows in `CGWindowList`.
+    static func isMissionControlOverlayWindow(
+        owner: String?,
+        name: String?,
+        layer: Int,
+        alpha: Double,
+        bounds: CGRect
+    ) -> Bool {
+        guard layer > 0, alpha >= 0.05, let owner else { return false }
+        if owner == "WindowManager" {
+            if let name,
+                name.hasPrefix("MissionControl")
+                    || name.contains("Mission Control")
+                    || name.contains("Expose")
+            {
+                return true
+            }
+            if bounds.width >= 500 && bounds.height >= 350 {
+                return true
+            }
+        }
+        if owner == "Dock" {
+            // Normal Dock strip is thin; Mission Control overview canvas covers most of the display.
+            if bounds.width >= 600 && bounds.height >= 400 {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// Returns true for Mission Control Spaces bar / Add Space controls that should be skipped
+    /// when hit-testing window thumbnails.
+    static func isSpacesBarElement(identifier: String?, roleDescription: String?) -> Bool {
+        if let id = identifier?.lowercased() {
+            if id.hasPrefix("mc.spaces")
+                || id.contains("spacesbar")
+                || id.contains("spaceslist")
+                || id.contains("addspace")
+                || id.hasPrefix("mc.space.")
+            {
+                return true
+            }
+        }
+        if let desc = roleDescription?.lowercased() {
+            if desc.contains("spaces bar") || desc == "space" {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// Extracts an application bundle identifier from macOS 27+ Mission Control thumbnail
+    /// `AXIdentifier` values such as `"com.apple.Safari.space.3"` or `"com.t3tools.t3code.space.1"`.
+    static func parseBundleID(fromIdentifier identifier: String?) -> String? {
+        guard let raw = identifier?.trimmingCharacters(in: .whitespacesAndNewlines),
+            !raw.isEmpty
+        else { return nil }
+        let lower = raw.lowercased()
+        if lower.hasPrefix("mc.") { return nil }
+        if let range = raw.range(of: ".space.", options: .backwards) {
+            let prefix = String(raw[..<range.lowerBound])
+            guard prefix.contains("."), !ignoredBundleIDs.contains(prefix) else { return nil }
+            return prefix
+        }
+        // Fallback: plain reverse-DNS bundle identifier (at least two dot-separated components)
+        if raw.contains("."), !raw.contains(" "), !ignoredBundleIDs.contains(raw) {
+            return raw
+        }
+        return nil
+    }
+
+    /// Matches a running application PID from Mission Control thumbnail metadata.
+    static func matchRunningAppPID(
+        bundleID: String?,
+        title: String?,
+        description: String?,
+        candidates: [DockAppCandidate]
+    ) -> pid_t? {
+        let filtered = candidates.filter { cand in
+            guard let bid = cand.bundleIdentifier else { return true }
+            return !ignoredBundleIDs.contains(bid)
+        }
+        if let bid = bundleID, !bid.isEmpty {
+            if let match = filtered.first(where: { $0.bundleIdentifier == bid && $0.isRegularApp })
+                ?? filtered.first(where: { $0.bundleIdentifier == bid })
+            {
+                return match.pid
+            }
+        }
+        for label in [description, title] {
+            guard let text = label?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty
+            else { continue }
+            if let match = filtered.first(where: { $0.localizedName == text && $0.isRegularApp })
+                ?? filtered.first(where: { $0.localizedName == text })
+            {
+                return match.pid
+            }
+        }
+        return nil
     }
 }

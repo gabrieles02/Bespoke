@@ -79,7 +79,7 @@ final class UpdateService {
     private var observers: [UUID: () -> Void] = [:]
 
     var currentVersion: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.4.8"
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.4.9"
     }
 
     var feedbackURL: URL {
@@ -379,6 +379,18 @@ final class UpdateService {
 
     /// Bundled release notes shown immediately offline or before the first GitHub fetch completes.
     static let bundledFallbackReleases: [ReleaseNote] = [
+        ReleaseNote(
+            tagName: "v1.4.9",
+            version: "1.4.9",
+            title: "Bespoke 1.4.9",
+            publishedDate: nil,
+            body: """
+            ## New
+            - Added Mission Control gestures to close, quit, minimize, hide, or full-screen windows directly from the overview
+            """,
+            htmlURL: "https://github.com/\(repoOwner)/\(repoName)/releases/tag/v1.4.9",
+            downloadURL: nil
+        ),
         ReleaseNote(
             tagName: "v1.4.8",
             version: "1.4.8",
