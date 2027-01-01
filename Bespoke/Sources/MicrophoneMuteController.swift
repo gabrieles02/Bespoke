@@ -590,7 +590,7 @@ private final class MutedMicOverlayController {
             ctx.duration = 0.18
             ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
             p.animator().alphaValue = 1
-            p.animator().setFrameOrigin(targetOrigin)
+            p.animator().setFrame(NSRect(origin: targetOrigin, size: panelSize), display: true)
         }
 
         screenObserver = NotificationCenter.default.addObserver(

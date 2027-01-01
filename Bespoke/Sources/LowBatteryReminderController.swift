@@ -244,7 +244,7 @@ private final class LowBatteryAlertPanelController {
             ctx.duration = 0.18
             ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
             p.animator().alphaValue = 1
-            p.animator().setFrameOrigin(targetOrigin)
+            p.animator().setFrame(NSRect(origin: targetOrigin, size: panelSize), display: true)
         }
     }
 
