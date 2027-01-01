@@ -24,7 +24,8 @@ final class FeatureGuideSheetController {
         case displayExternalBrightness
         case menuBarModes
         case statsPopover
-        case toolsOverview
+        case powerOverview
+        case utilitiesOverview
     }
 
     private let section: SettingsSection
@@ -350,13 +351,13 @@ final class FeatureGuideSheetController {
         case .general:
             return [
                 Slide(
-                    title: "Runs in the background",
-                    body: "No Dock icon. Close this window and Bespoke keeps running. Reopen settings anytime from Spotlight or the menu bar.",
+                    title: "Runs quietly in the background",
+                    body: "No Dock icon. Close this window whenever you are done and reopen settings from Spotlight or the menu bar.",
                     scene: .generalSpotlight
                 ),
                 Slide(
-                    title: "System permissions",
-                    body: "Add Bespoke in System & App Protection Override and choose Override System Protections so global keys and gestures work in every app.",
+                    title: "Accessibility permission",
+                    body: "Allow Bespoke in Accessibility so function row remaps, trackpad gestures, and window controls work in every app.",
                     scene: .generalAccessibility
                 ),
             ]
@@ -364,13 +365,13 @@ final class FeatureGuideSheetController {
         case .keyboard:
             return [
                 Slide(
-                    title: "Remap F4, F5, and F6",
+                    title: "Remap F3, F4, F5, and F6",
                     body: "Click Record next to a key and press a shortcut. Right-click a bound pill or press Delete to clear it.",
                     scene: .keyboardRemap
                 ),
                 Slide(
                     title: "Run Apple Shortcuts",
-                    body: "Click the Shortcuts icon next to any key to run a workflow from Shortcuts.app.",
+                    body: "Click the Shortcuts icon next to any key to run a workflow from Shortcuts.app, or replace plain ⌘Q so you do not quit apps by accident.",
                     scene: .keyboardShortcuts
                 ),
             ]
@@ -379,12 +380,12 @@ final class FeatureGuideSheetController {
             return [
                 Slide(
                     title: "Space switching speed",
-                    body: "Adjust how fast three or four finger swipes move between Spaces, from Native to Instant.",
+                    body: "Adjust how fast three-finger and four-finger swipes move between Spaces, from Native to Instant.",
                     scene: .trackpadSpaces
                 ),
                 Slide(
                     title: "Edge sliders",
-                    body: "Slide one finger along the left or right trackpad edge to change brightness or volume. Palms and typing are ignored.",
+                    body: "Slide one finger along the left or right trackpad edge to adjust brightness or volume. Palms and typing are ignored.",
                     scene: .trackpadEdgeSliders
                 ),
             ]
@@ -392,60 +393,61 @@ final class FeatureGuideSheetController {
         case .windows:
             return [
                 Slide(
-                    title: "Titlebar & Dock gestures",
-                    body: "Hover any window's titlebar — or a running app's Dock icon for Quit, Hide, Minimize, Close, and Full Screen — and use two-finger swipes, pinches, or a double-tap.",
+                    title: "Titlebar, Dock, and Mission Control",
+                    body: "Hover a window titlebar to snap, resize, or move it. Over Dock icons or Mission Control windows, use Close, Quit, Minimize, Hide, and Full Screen.",
                     scene: .windowsTitlebarSwipes
                 ),
                 Slide(
                     title: "Custom modifiers",
-                    body: "Click + on any row to require a modifier key like Shift, Option, or Control for that gesture or grid. Click the preview icon to toggle it off.",
+                    body: "Click + on any row to require Shift, Option, or Control for that gesture or grid. Click the preview icon to disable it.",
                     scene: .windowsGridsModifiers
                 ),
                 Slide(
                     title: "Cancel timeout",
-                    body: "Hold your fingers still mid-gesture until the cancel timeout expires to abort without moving the window. Type any duration in seconds, or 0 for Off.",
+                    body: "Hold your fingers still mid-gesture to abort without moving the window. Type any duration in seconds, or 0 for Off.",
                     scene: .windowsPinchCancel
                 ),
                 Slide(
                     title: "Focus on hover",
-                    body: "Raise any window by resting your cursor on it. Set an exact delay in milliseconds so quick movements do not steal focus.",
+                    body: "Raise any window by resting your cursor on it. Set a delay in milliseconds so quick cursor moves stay put.",
                     scene: .windowsHoverFocus
-                ),
-            ]
-
-        case .display:
-            return [
-                Slide(
-                    title: "External display brightness",
-                    body: "MacBook brightness keys control whichever screen your cursor is on, using DDC/CI for third-party monitors over USB-C or DisplayPort.",
-                    scene: .displayExternalBrightness
                 ),
             ]
 
         case .menuBar:
             return [
                 Slide(
-                    title: "Menu bar styles",
-                    body: "Show Battery percentage, a small Bespoke icon, or hide it completely. On macOS 27.3+, you can also hide the Protection Override Live Activity and its fallback menu bar icon.",
+                    title: "Menu bar icon and controls",
+                    body: "Show your battery percentage with Native or Stacked charging styles, show a small icon, or hide it completely. Manage Sound menu inputs and Protection Override below.",
                     scene: .menuBarModes
                 ),
-            ]
-
-        case .stats:
-            return [
                 Slide(
-                    title: "System Stats modules",
-                    body: "Choose which hardware modules appear in the menu bar popover. Disabled modules stop polling completely.",
+                    title: "Stats popover",
+                    body: "Pick which hardware stats appear when you click the menu bar icon. Online ping, IP, and speed tests stay off unless you enable them.",
                     scene: .statsPopover
                 ),
             ]
 
-        case .tools:
+        case .power:
             return [
                 Slide(
-                    title: "Zero-idle system tools",
-                    body: "Keep your Mac awake, mute your microphone system-wide, enter black-screen Cleaning Mode (press Esc 5 times to unlock), cut & paste in Finder, or install DMG apps in one click.",
-                    scene: .toolsOverview
+                    title: "Keep awake and battery reminders",
+                    body: "Keep your Mac awake normally, or use Closed-Lid Awake with Touch ID and automatic lid, battery, and heat cutoffs. Set persistent low-battery alerts at any percentage.",
+                    scene: .powerOverview
+                ),
+            ]
+
+        case .utilities:
+            return [
+                Slide(
+                    title: "External display brightness",
+                    body: "Use your MacBook brightness keys to control whichever supported external display your cursor is on.",
+                    scene: .displayExternalBrightness
+                ),
+                Slide(
+                    title: "Cleaning, microphone, Finder, and Dock",
+                    body: "Black out displays and lock input for cleaning (press Esc 5 times to unlock), mute your mic system-wide, move Finder files with ⌘X and ⌘V, or install app DMGs in one click.",
+                    scene: .utilitiesOverview
                 ),
             ]
         }
@@ -733,7 +735,8 @@ private final class WireframeStageView: NSView {
         case .displayExternalBrightness: drawDisplayExternalBrightness(ink: ink)
         case .menuBarModes: drawMenuBarModes(ink: ink)
         case .statsPopover: drawStatsPopover(ink: ink)
-        case .toolsOverview: drawToolsOverview(ink: ink)
+        case .powerOverview: drawPowerOverview(ink: ink)
+        case .utilitiesOverview: drawUtilitiesOverview(ink: ink)
         }
     }
 
@@ -1037,12 +1040,12 @@ private final class WireframeStageView: NSView {
         NSBezierPath(ovalIn: NSRect(x: knobX, y: sw.minY + 2, width: 16, height: 16)).fill()
 
         // Connected feature pills below
-        let features = ["Keyboard", "Trackpad", "Windows", "Display"]
+        let features = ["Keyboard", "Trackpad", "Windows", "Utilities"]
         let colors: [NSColor] = [
             SettingsSection.keyboard.badgeColor,
             SettingsSection.trackpad.badgeColor,
             SettingsSection.windows.badgeColor,
-            SettingsSection.display.badgeColor,
+            SettingsSection.utilities.badgeColor,
         ]
         let totalW: CGFloat = 356
         let startX = bounds.midX - totalW / 2
@@ -1070,16 +1073,16 @@ private final class WireframeStageView: NSView {
         }
     }
 
-    // MARK: - Scene 3: Keyboard — Function Row Remap (Only F4, F5, F6)
+    // MARK: - Scene 3: Keyboard — Function Row Remap (F3, F4, F5, F6)
 
     private func drawKeyboardRemap(ink: NSColor) {
         let t = phase.truncatingRemainder(dividingBy: 3.4)
         let press = t > 0.7 && t < 1.55
         let fireP = easeInOut(CGFloat((t - 0.85) / 0.45))
 
-        let keys = [("F4", "Spotlight"), ("F5", "Dictation"), ("F6", "DND")]
-        let keyW: CGFloat = 86
-        let gap: CGFloat = 12
+        let keys = [("F3", "Mission"), ("F4", "Spotlight"), ("F5", "Dictation"), ("F6", "DND")]
+        let keyW: CGFloat = 76
+        let gap: CGFloat = 10
         let totalW = CGFloat(keys.count) * keyW + CGFloat(keys.count - 1) * gap
         let startX = bounds.midX - totalW / 2
         let keyY: CGFloat = 112
@@ -1640,16 +1643,38 @@ private final class WireframeStageView: NSView {
         drawCenteredText("84% · 7.4W", in: NSRect(x: batBox.minX, y: batBox.midY + 2, width: batBox.width, height: 18), size: 11.5, weight: .semibold, color: .systemGreen)
     }
 
-    // MARK: - Scene 14: Tools Overview
+    // MARK: - Scene 14: Power Overview
 
-    private func drawToolsOverview(ink: NSColor) {
+    private func drawPowerOverview(ink: NSColor) {
+        drawThreeFeatureCards(
+            ink: ink,
+            items: [
+                ("cup.and.saucer.fill", "Keep Awake", "Prevent sleep"),
+                ("laptopcomputer", "Closed-Lid", "Touch ID + cutoffs"),
+                ("battery.25percent", "Low Battery", "Persistent alerts"),
+            ]
+        )
+    }
+
+    // MARK: - Scene 15: Utilities Overview
+
+    private func drawUtilitiesOverview(ink: NSColor) {
+        drawThreeFeatureCards(
+            ink: ink,
+            items: [
+                ("lock.display", "Cleaning Mode", "Esc ×5 unlocks"),
+                ("mic.slash.fill", "Mute Mic", "System-wide"),
+                ("folder.fill", "Finder & DMG", "⌘X/⌘V · 1-click"),
+            ]
+        )
+    }
+
+    private func drawThreeFeatureCards(
+        ink: NSColor,
+        items: [(symbol: String, title: String, subtitle: String)]
+    ) {
         let t = phase.truncatingRemainder(dividingBy: 4.5)
-        let activeIdx = Int(t / 1.5) % 3
-        let items: [(symbol: String, title: String, subtitle: String)] = [
-            ("cup.and.saucer.fill", "Keep Awake", "Keep display on"),
-            ("mic.slash.fill", "Mute Mic", "System-wide"),
-            ("sparkles", "Cleaning Mode", "Esc ×5 unlocks"),
-        ]
+        let activeIdx = Int(t / 1.5) % max(1, items.count)
         let cardW: CGFloat = 114
         let cardH: CGFloat = 118
         let gap: CGFloat = 14

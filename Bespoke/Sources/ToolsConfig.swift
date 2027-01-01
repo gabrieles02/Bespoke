@@ -46,6 +46,7 @@ struct ToolsConfig: Codable, Equatable, Sendable {
     // Mute Microphone
     var muteMicShortcut: KeyShortcut? = nil
     var showMuteMicMenuBarIcon: Bool = true
+    var showMuteMicOverlay: Bool = true
 
     // Keyboard tweaks
     var removeCapsLockDelay: Bool = false
@@ -96,6 +97,7 @@ struct ToolsConfig: Codable, Equatable, Sendable {
         case cleaningModeShortcut
         case muteMicShortcut
         case showMuteMicMenuBarIcon
+        case showMuteMicOverlay
         case removeCapsLockDelay
         case preventAccidentalQuit
         case quitShortcut
@@ -130,6 +132,8 @@ struct ToolsConfig: Codable, Equatable, Sendable {
         muteMicShortcut = try c.decodeIfPresent(KeyShortcut.self, forKey: .muteMicShortcut)
         showMuteMicMenuBarIcon =
             try c.decodeIfPresent(Bool.self, forKey: .showMuteMicMenuBarIcon) ?? true
+        showMuteMicOverlay =
+            try c.decodeIfPresent(Bool.self, forKey: .showMuteMicOverlay) ?? true
         removeCapsLockDelay =
             try c.decodeIfPresent(Bool.self, forKey: .removeCapsLockDelay) ?? false
         preventAccidentalQuit =

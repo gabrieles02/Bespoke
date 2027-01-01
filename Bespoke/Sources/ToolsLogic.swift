@@ -90,7 +90,7 @@ enum ToolsKeyMatcher {
 
     @inline(__always)
     static func matches(_ shortcut: KeyShortcut, keyCode: Int, flags: CGEventFlags) -> Bool {
-        keyCode == shortcut.carbonKeyCode
+        KeyShortcut.areEquivalentKeyCodes(keyCode, shortcut.carbonKeyCode)
             && normalizedModifiers(from: flags) == shortcut.cgEventFlags
     }
 
@@ -117,7 +117,9 @@ enum ToolsKeyMatcher {
     ) -> QuitKeyDecision {
         guard enabled else { return .pass }
         let mods = normalizedModifiers(from: flags)
-        if keyCode == quitShortcut.carbonKeyCode && mods == quitShortcut.cgEventFlags {
+        if KeyShortcut.areEquivalentKeyCodes(keyCode, quitShortcut.carbonKeyCode)
+            && mods == quitShortcut.cgEventFlags
+        {
             return isAutorepeat ? .blockPlainCmdQ : .triggerQuit
         }
         if keyCode == kVK_ANSI_Q && mods == .maskCommand {

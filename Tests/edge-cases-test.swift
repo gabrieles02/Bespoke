@@ -122,6 +122,14 @@ struct EdgeCases {
             "B3 unknown usage returns nil")
         expect(
             FnFunctionUsageMap.hidutilUsage(
+                forKeyboardUsage: 0x3C, map: "0x0007003c,0xff010010") == 0xFF01_0000_0010,
+            "B14 F3 resolves to Apple Vendor Mission Control")
+        expect(
+            FunctionRowKey.missionControl.fallbackHidutilUsage == 0xFF01_0000_0010
+                && FunctionRowKey.missionControl.aliasHidutilUsage == 0x7000_0006_B,
+            "B15 Mission Control fallback and F16 alias usages are valid")
+        expect(
+            FnFunctionUsageMap.hidutilUsage(
                 forKeyboardUsage: 0x3F, map: "0x0007003f,0x0001009b") == 0x1_0000_009B,
             "B12 F6 resolves to Generic Desktop Do Not Disturb")
         expect(
@@ -1182,17 +1190,17 @@ struct EdgeCases {
         expect(
             reloaded.unseenFeatureSectionRawValues.contains(3)
                 && reloaded.isFeatureRowNew("windows.swipeDown", inSectionRawValue: 3)
-                && reloaded.unseenFeatureSectionRawValues.contains(6)
-                && reloaded.isFeatureRowNew("stats.network", inSectionRawValue: 6),
-            "M10 v1.3 upgrade marks Windows -> Swipe down and Stats -> Network & Ping dots")
-        reloaded.markFeatureSectionSeen(rawValue: 6)
-        expect(!reloaded.unseenFeatureSectionRawValues.contains(6), "M11 visiting section clears sidebar dot")
+                && reloaded.unseenFeatureSectionRawValues.contains(4)
+                && reloaded.isFeatureRowNew("stats.network", inSectionRawValue: 4),
+            "M10 v1.3 upgrade marks Windows -> Swipe down and Menu Bar -> Network & Ping dots")
+        reloaded.markFeatureSectionSeen(rawValue: 4)
+        expect(!reloaded.unseenFeatureSectionRawValues.contains(4), "M11 visiting section clears sidebar dot")
         expect(
-            reloaded.isFeatureRowNew("stats.network", inSectionRawValue: 6),
+            reloaded.isFeatureRowNew("stats.network", inSectionRawValue: 4),
             "M11b in-page row dot stays visible while still on the page")
-        reloaded.markFeatureRowsSeen(inSectionRawValue: 6)
+        reloaded.markFeatureRowsSeen(inSectionRawValue: 4)
         expect(
-            !reloaded.isFeatureRowNew("stats.network", inSectionRawValue: 6),
+            !reloaded.isFeatureRowNew("stats.network", inSectionRawValue: 4),
             "M11c leaving the page clears in-page row dot")
         expect(
             !reloaded.handleAppVersionTransition(currentVersion: "1.3"),
@@ -1206,17 +1214,18 @@ struct EdgeCases {
                 && reloaded.unseenFeatureSectionRawValues.contains(3)
                 && reloaded.isFeatureRowNew("windows.dockGestures", inSectionRawValue: 3)
                 && reloaded.isFeatureRowNew("windows.unminimizeOnSwitch", inSectionRawValue: 3)
+                && reloaded.unseenFeatureSectionRawValues.contains(4)
+                && reloaded.isFeatureRowNew("menuBar.protectionOverride", inSectionRawValue: 4)
+                && reloaded.isFeatureRowNew("menuBar.soundInputDevices", inSectionRawValue: 4)
                 && reloaded.unseenFeatureSectionRawValues.contains(5)
-                && reloaded.isFeatureRowNew("menuBar.protectionOverride", inSectionRawValue: 5)
-                && reloaded.isFeatureRowNew("menuBar.soundInputDevices", inSectionRawValue: 5)
-                && reloaded.unseenFeatureSectionRawValues.contains(7)
-                && reloaded.isFeatureRowNew("tools.keepAwake", inSectionRawValue: 7)
-                && reloaded.isFeatureRowNew("tools.cleaningMode", inSectionRawValue: 7)
-                && reloaded.isFeatureRowNew("tools.muteMic", inSectionRawValue: 7)
-                && reloaded.isFeatureRowNew("tools.finderCutPaste", inSectionRawValue: 7)
-                && reloaded.isFeatureRowNew("tools.dmgInstaller", inSectionRawValue: 7)
-                && reloaded.isFeatureRowNew("tools.dockSpacers", inSectionRawValue: 7),
-            "M13 v1.4 upgrade marks Keyboard, Windows, Menu Bar, and Tools What's New dots")
+                && reloaded.isFeatureRowNew("tools.keepAwake", inSectionRawValue: 5)
+                && reloaded.unseenFeatureSectionRawValues.contains(6)
+                && reloaded.isFeatureRowNew("tools.cleaningMode", inSectionRawValue: 6)
+                && reloaded.isFeatureRowNew("tools.muteMic", inSectionRawValue: 6)
+                && reloaded.isFeatureRowNew("tools.finderCutPaste", inSectionRawValue: 6)
+                && reloaded.isFeatureRowNew("tools.dmgInstaller", inSectionRawValue: 6)
+                && reloaded.isFeatureRowNew("tools.dockSpacers", inSectionRawValue: 6),
+            "M13 v1.4 upgrade marks Keyboard, Windows, Menu Bar, Power, and Utilities What's New dots")
     }
 
     // MARK: - N: Protection Override Live Activity & menu bar icon hiding pure-logic seams.
@@ -1842,5 +1851,49 @@ struct EdgeCases {
             reloadedBatTools.lowBatteryReminderEnabled
                 && reloadedBatTools.lowBatteryThresholds == [30, 15],
             "O19g lowBatteryReminderEnabled and normalized thresholds persist across relaunch")
+
+        expect(
+            batStore.toolsConfig.showMuteMicOverlay == true,
+            "O20a showMuteMicOverlay defaults to true")
+        var nextMicTools = batStore.toolsConfig
+        nextMicTools.showMuteMicOverlay = false
+        batStore.setToolsConfig(nextMicTools)
+        expect(
+            SettingsStore().toolsConfig.showMuteMicOverlay == false,
+            "O20b showMuteMicOverlay persists cleanly across relaunch")
+
+        // O21: F3-F6 special keycap recognition & cross-alias matching
+        let cmdMissionRaw = KeyShortcut(
+            carbonKeyCode: KeyShortcut.missionControlRawKeyCode, carbonModifiers: cmdKey)
+        let cmdSpotlightAlias = KeyShortcut(
+            carbonKeyCode: Int(kVK_F19), carbonModifiers: cmdKey)
+        let optDictationAlias = KeyShortcut(
+            carbonKeyCode: Int(kVK_F20), carbonModifiers: optionKey)
+        let cmdDndAlias = KeyShortcut(
+            carbonKeyCode: Int(kVK_F17), carbonModifiers: cmdKey)
+        expect(
+            KeyShortcut.functionRowKeycap(for: Int(kVK_F3)) == .missionControl
+                && KeyShortcut.functionRowKeycap(for: KeyShortcut.missionControlRawKeyCode) == .missionControl
+                && KeyShortcut.functionRowKeycap(for: Int(kVK_F16)) == .missionControl
+                && KeyShortcut.functionRowKeycap(for: Int(kVK_F4)) == .spotlight
+                && KeyShortcut.functionRowKeycap(for: Int(kVK_F19)) == .spotlight
+                && KeyShortcut.functionRowKeycap(for: Int(kVK_F5)) == .dictation
+                && KeyShortcut.functionRowKeycap(for: Int(kVK_F20)) == .dictation
+                && KeyShortcut.functionRowKeycap(for: Int(kVK_F6)) == .doNotDisturb
+                && KeyShortcut.functionRowKeycap(for: Int(kVK_F17)) == .doNotDisturb,
+            "O21a standard, raw, and alias F3-F6 keycodes resolve to their MacBook function-row keycaps")
+        expect(
+            ToolsKeyMatcher.matches(cmdMissionRaw, keyCode: Int(kVK_F16), flags: .maskCommand)
+                && ToolsKeyMatcher.matches(
+                    cmdSpotlightAlias, keyCode: KeyShortcut.spotlightRawKeyCode, flags: .maskCommand)
+                && ToolsKeyMatcher.matches(
+                    optDictationAlias, keyCode: KeyShortcut.dictationRawKeyCode, flags: .maskAlternate)
+                && ToolsKeyMatcher.matches(
+                    cmdDndAlias, keyCode: KeyShortcut.doNotDisturbRawKeyCode, flags: .maskCommand),
+            "O21b ToolsKeyMatcher matches shortcuts across raw F3-F6 keycodes and HID aliases")
+        expect(
+            cmdMissionRaw.displayString == "⌘Mission Control"
+                && !cmdMissionRaw.displayString.contains("?"),
+            "O21c F3 Mission Control display string is readable and never falls back to ?")
     }
 }

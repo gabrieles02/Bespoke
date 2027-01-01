@@ -1,8 +1,9 @@
 import Carbon.HIToolbox
 import Foundation
 
-/// The MacBook function-row keys that fire Spotlight, Dictation, and Focus instead of F4–F6.
+/// The MacBook function-row keys that fire Mission Control, Spotlight, Dictation, and Focus instead of F3–F6.
 enum FunctionRowKey: String, CaseIterable, Identifiable, Sendable {
+    case missionControl
     case spotlight
     case dictation
     case doNotDisturb
@@ -11,15 +12,17 @@ enum FunctionRowKey: String, CaseIterable, Identifiable, Sendable {
 
     var title: String {
         switch self {
+        case .missionControl: "Mission Control (F3)"
         case .spotlight: "Spotlight (F4)"
         case .dictation: "Dictation (F5)"
         case .doNotDisturb: "DND (F6)"
         }
     }
 
-    /// HID keyboard-page usage for the physical F-key (F4 = 0x3D, F5 = 0x3E, F6 = 0x3F).
+    /// HID keyboard-page usage for the physical F-key (F3 = 0x3C, F4 = 0x3D, F5 = 0x3E, F6 = 0x3F).
     var keyboardUsage: UInt32 {
         switch self {
+        case .missionControl: 0x3C
         case .spotlight: 0x3D
         case .dictation: 0x3E
         case .doNotDisturb: 0x3F
@@ -27,28 +30,31 @@ enum FunctionRowKey: String, CaseIterable, Identifiable, Sendable {
     }
 
     /// Carbon key the special usage is remapped to, so a hotkey can register.
-    /// F17, F19, and F20 stay clear of F18 (commonly used as a Caps Lock hyperkey alias).
+    /// F16, F17, F19, and F20 stay clear of F18 (commonly used as a Caps Lock hyperkey alias).
     var aliasKeyCode: Int {
         switch self {
+        case .missionControl: Int(kVK_F16)
         case .spotlight: Int(kVK_F19)
         case .dictation: Int(kVK_F20)
         case .doNotDisturb: Int(kVK_F17)
         }
     }
 
-    /// HID keyboard-page usage for that alias (F17 = 0x6C, F19 = 0x6E, F20 = 0x6F).
+    /// HID keyboard-page usage for that alias (F16 = 0x6B, F17 = 0x6C, F19 = 0x6E, F20 = 0x6F).
     var aliasHidutilUsage: UInt64 {
         switch self {
+        case .missionControl: 0x7000_0006_B
         case .spotlight: 0x7000_0006_E
         case .dictation: 0x7000_0006_F
         case .doNotDisturb: 0x7000_0006_C
         }
     }
 
-    /// When `ioreg` has no map: Spotlight is Consumer AC Search, Dictation is Voice
-    /// Command, Focus is Generic Desktop System Do Not Disturb.
+    /// When `ioreg` has no map: Mission Control is Apple Vendor 0xFF01/0x0010, Spotlight is
+    /// Consumer AC Search, Dictation is Voice Command, Focus is Generic Desktop Do Not Disturb.
     var fallbackHidutilUsage: UInt64 {
         switch self {
+        case .missionControl: 0xFF01_0000_0010
         case .spotlight: 0xC0000_0221
         case .dictation: 0xC0000_00CF
         case .doNotDisturb: 0x1_0000_009B

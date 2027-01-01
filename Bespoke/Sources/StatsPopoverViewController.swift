@@ -81,7 +81,7 @@ final class StatsPopoverViewController: NSViewController {
         title: "Mute Mic", symbolName: "mic.fill", activeSymbolName: "mic.slash.fill",
         activeTint: .systemRed)
     private let quickCleanButton = QuickToolPillButton(
-        title: "Clean", symbolName: "sparkles", activeSymbolName: "sparkles",
+        title: "Clean", symbolName: "lock.display", activeSymbolName: "lock.display",
         activeTint: .controlAccentColor)
     private var quickAwakeObserverID: UUID?
     private var quickMicObserverID: UUID?

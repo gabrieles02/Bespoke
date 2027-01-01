@@ -4,6 +4,7 @@ import Foundation
 @MainActor
 final class SettingsStore {
     private let defaults = UserDefaults.standard
+    private static let missionControlKey = "missionControlKeyAction"
     private static let spotlightKey = "spotlightKeyAction"
     private static let dictationKey = "dictationKeyAction"
     private static let doNotDisturbKey = "doNotDisturbKeyAction"
@@ -22,26 +23,26 @@ final class SettingsStore {
     private static let unseenFeatureRowsKey = "unseenFeatureRows"
 
     /// Maps each release version to `(sectionRawValue, rowFeatureID)` entries added in that release.
-    /// Raw values mirror `SettingsSection` (`0: general, 1: keyboard, 2: trackpad, 3: windows, 4: display, 5: menuBar, 6: stats, 7: tools`).
+    /// Raw values mirror `SettingsSection` (`0: general, 1: keyboard, 2: trackpad, 3: windows, 4: menuBar, 5: power, 6: utilities`).
     static let newFeatureItemsByVersion: [String: [(section: Int, rowID: String)]] = [
-        "1.2": [(6, "stats.onlineNetworkTools")],
+        "1.2": [(4, "stats.onlineNetworkTools")],
         "1.3": [
             (3, "windows.swipeDown"),
-            (6, "stats.network"),
+            (4, "stats.network"),
         ],
         "1.4": [
             (1, "keyboard.capsLockDelay"),
             (1, "keyboard.preventAccidentalQuit"),
             (3, "windows.dockGestures"),
             (3, "windows.unminimizeOnSwitch"),
-            (5, "menuBar.protectionOverride"),
-            (5, "menuBar.soundInputDevices"),
-            (7, "tools.keepAwake"),
-            (7, "tools.cleaningMode"),
-            (7, "tools.muteMic"),
-            (7, "tools.finderCutPaste"),
-            (7, "tools.dmgInstaller"),
-            (7, "tools.dockSpacers"),
+            (4, "menuBar.protectionOverride"),
+            (4, "menuBar.soundInputDevices"),
+            (5, "tools.keepAwake"),
+            (6, "tools.cleaningMode"),
+            (6, "tools.muteMic"),
+            (6, "tools.finderCutPaste"),
+            (6, "tools.dmgInstaller"),
+            (6, "tools.dockSpacers"),
         ],
     ]
 
@@ -63,6 +64,10 @@ final class SettingsStore {
     var onProtectionIndicatorChange: (() -> Void)?
     /// Fired when Tools & system tweaks config changes.
     var onToolsChange: (() -> Void)?
+
+    private(set) var missionControl: FunctionRowAssignment = .none {
+        didSet { persist(missionControl, key: Self.missionControlKey); onChange?(.missionControl) }
+    }
 
     private(set) var spotlight: FunctionRowAssignment = .none {
         didSet { persist(spotlight, key: Self.spotlightKey); onChange?(.spotlight) }
@@ -91,6 +96,7 @@ final class SettingsStore {
     private(set) var unseenFeatureRowIDsBySection: [Int: Set<String>] = [:]
 
     init() {
+        missionControl = Self.load(Self.missionControlKey, from: defaults)
         spotlight = Self.load(Self.spotlightKey, from: defaults)
         dictation = Self.load(Self.dictationKey, from: defaults)
         doNotDisturb = Self.load(Self.doNotDisturbKey, from: defaults)
@@ -261,6 +267,7 @@ final class SettingsStore {
 
     func assignment(for key: FunctionRowKey) -> FunctionRowAssignment {
         switch key {
+        case .missionControl: missionControl
         case .spotlight: spotlight
         case .dictation: dictation
         case .doNotDisturb: doNotDisturb
@@ -269,6 +276,7 @@ final class SettingsStore {
 
     func setAssignment(_ assignment: FunctionRowAssignment, for key: FunctionRowKey) {
         switch key {
+        case .missionControl: missionControl = assignment
         case .spotlight: spotlight = assignment
         case .dictation: dictation = assignment
         case .doNotDisturb: doNotDisturb = assignment

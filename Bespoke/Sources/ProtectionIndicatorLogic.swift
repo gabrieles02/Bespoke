@@ -12,8 +12,8 @@ enum ProtectionLiveActivityMode: String, CaseIterable, Codable, Sendable {
     var title: String {
         switch self {
         case .shown: "Shown"
-        case .allApps: "Hide for All Apps"
-        case .selectedApps: "Per App"
+        case .allApps: "Hide for all apps"
+        case .selectedApps: "Per app"
         }
     }
 

@@ -79,7 +79,7 @@ final class UpdateService {
     private var observers: [UUID: () -> Void] = [:]
 
     var currentVersion: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.4.10"
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.5"
     }
 
     var feedbackURL: URL {
@@ -379,6 +379,29 @@ final class UpdateService {
 
     /// Bundled release notes shown immediately offline or before the first GitHub fetch completes.
     static let bundledFallbackReleases: [ReleaseNote] = [
+        ReleaseNote(
+            tagName: "v1.5",
+            version: "1.5",
+            title: "Bespoke 1.5",
+            publishedDate: nil,
+            body: """
+            ## New
+            - Added Mission Control (F3) to Function Row remapping
+            - Added a persistent corner indicator when your microphone is muted
+
+            ## Improvements
+            - Reorganized Settings into 7 balanced pages, merging Stats into Menu Bar and splitting Tools into Power and Utilities
+            - Replaced hover info icons with concise inline descriptions and updated all feature guides
+            - Moved keyboard shortcuts inline next to the settings they control and added MacBook keycap icons for F3 through F6
+            - Replaced the battery reminder add button with a cleaner plus button and styled Start cleaning as a primary button
+            - Colored the muted microphone menu bar icon red
+
+            ## Fixes
+            - Muted all connected microphones instead of only the default input device
+            """,
+            htmlURL: "https://github.com/\(repoOwner)/\(repoName)/releases/tag/v1.5",
+            downloadURL: nil
+        ),
         ReleaseNote(
             tagName: "v1.4.10",
             version: "1.4.10",

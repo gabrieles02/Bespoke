@@ -200,7 +200,7 @@ final class KeepAwakeController: NSObject {
                 "Your Mac will stay awake even when closed on battery. Keeping a running laptop in a closed bag can trap heat and drain the battery.\n\nNormal sleep is restored automatically \(lidLine)if battery drops to \(cfg.closedLidMinBatteryPercent)%, or if CPU temperature reaches \(cfg.closedLidMaxCPUTempC)°C."
             if needsOneTimeSetup {
                 alert.informativeText =
-                    "\(baseWarning)\n\nTo set this up, macOS will ask for your administrator password once so Bespoke can control system sleep — this feature cannot work without that system permission. After setup, Bespoke will confirm with Touch ID each time."
+                    "\(baseWarning)\n\nTo set this up, macOS will ask for your administrator password once so Bespoke can control system sleep. This feature cannot work without that permission. After setup, Bespoke confirms with Touch ID each time."
             } else {
                 alert.informativeText = baseWarning
             }

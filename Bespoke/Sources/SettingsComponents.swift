@@ -131,11 +131,12 @@ final class SettingsCard: NSView {
         refreshColors()
     }
 
-    func addRow(_ row: NSView, isNewFeature: Bool = false) {
+    func addRow(_ row: NSView, isNewFeature: Bool = false, dividerLeadingInset: CGFloat = 14) {
         if !stack.arrangedSubviews.isEmpty {
             let sep = makeDivider()
             stack.addArrangedSubview(sep)
-            sep.leadingAnchor.constraint(equalTo: stack.leadingAnchor, constant: 14).isActive = true
+            sep.leadingAnchor.constraint(equalTo: stack.leadingAnchor, constant: dividerLeadingInset)
+                .isActive = true
             sep.trailingAnchor.constraint(equalTo: stack.trailingAnchor, constant: -14).isActive = true
             dividers.append(sep)
             dividerBeforeRow[ObjectIdentifier(row)] = sep
@@ -245,152 +246,21 @@ final class AdaptiveFeatureDotView: NSView {
     }
 }
 
-// MARK: - Hover Info Icon with Popover
-
-@MainActor
-final class InfoHoverPopoverButton: NSView {
-    private let infoText: String
-    private let iconView = NSImageView()
-    private var tracking: NSTrackingArea?
-    private var popover: NSPopover?
-    private var closeWorkItem: DispatchWorkItem?
-    private var isHovered = false
-
-    init(infoText: String) {
-        self.infoText = infoText
-        super.init(frame: NSRect(x: 0, y: 0, width: 18, height: 18))
-        translatesAutoresizingMaskIntoConstraints = false
-
-        let cfg = NSImage.SymbolConfiguration(pointSize: 12.5, weight: .regular)
-        iconView.image = NSImage(systemSymbolName: "info.circle", accessibilityDescription: "More information")?
-            .withSymbolConfiguration(cfg)
-        iconView.imageScaling = .scaleProportionallyDown
-        iconView.contentTintColor = .tertiaryLabelColor
-        iconView.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(iconView)
-
-        NSLayoutConstraint.activate([
-            widthAnchor.constraint(equalToConstant: 18),
-            heightAnchor.constraint(equalToConstant: 18),
-            iconView.centerXAnchor.constraint(equalTo: centerXAnchor),
-            iconView.centerYAnchor.constraint(equalTo: centerYAnchor),
-        ])
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { nil }
-
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        if let tracking { removeTrackingArea(tracking) }
-        let area = NSTrackingArea(
-            rect: bounds.insetBy(dx: -2, dy: -2),
-            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
-            owner: self,
-            userInfo: nil
-        )
-        addTrackingArea(area)
-        tracking = area
-    }
-
-    override func mouseEntered(with event: NSEvent) {
-        isHovered = true
-        iconView.contentTintColor = .labelColor
-        closeWorkItem?.cancel()
-        closeWorkItem = nil
-        showPopover()
-    }
-
-    override func mouseExited(with event: NSEvent) {
-        isHovered = false
-        iconView.contentTintColor = .tertiaryLabelColor
-        scheduleClose()
-    }
-
-    override func mouseDown(with event: NSEvent) {
-        if popover?.isShown == true {
-            closePopover()
-        } else {
-            showPopover()
-        }
-    }
-
-    override func viewWillMove(toWindow newWindow: NSWindow?) {
-        super.viewWillMove(toWindow: newWindow)
-        if newWindow == nil {
-            closePopover()
-        }
-    }
-
-    private func showPopover() {
-        guard window != nil else { return }
-        if popover?.isShown == true { return }
-
-        let pop = NSPopover()
-        pop.behavior = .semitransient
-        pop.animates = true
-
-        let vc = NSViewController()
-        let root = NSView()
-        root.translatesAutoresizingMaskIntoConstraints = false
-
-        let label = NSTextField(wrappingLabelWithString: infoText)
-        label.font = .systemFont(ofSize: 11.5, weight: .regular)
-        label.textColor = .labelColor
-        label.maximumNumberOfLines = 0
-        label.preferredMaxLayoutWidth = 248
-        label.translatesAutoresizingMaskIntoConstraints = false
-        root.addSubview(label)
-
-        NSLayoutConstraint.activate([
-            label.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 12),
-            label.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -12),
-            label.topAnchor.constraint(equalTo: root.topAnchor, constant: 10),
-            label.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -10),
-            root.widthAnchor.constraint(equalToConstant: 272),
-        ])
-
-        vc.view = root
-        pop.contentViewController = vc
-        pop.show(relativeTo: bounds, of: self, preferredEdge: .maxY)
-        self.popover = pop
-    }
-
-    private func scheduleClose() {
-        closeWorkItem?.cancel()
-        let work = DispatchWorkItem { [weak self] in
-            guard let self, !self.isHovered else { return }
-            self.closePopover()
-        }
-        closeWorkItem = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(120), execute: work)
-    }
-
-    private func closePopover() {
-        closeWorkItem?.cancel()
-        closeWorkItem = nil
-        popover?.performClose(nil)
-        popover = nil
-    }
-}
-
-// MARK: - Toggle Row (`NSSwitch`) with Optional Inline Modifier Key Recorder & Info Popover
+// MARK: - Toggle Row (`NSSwitch`) with Optional Inline Modifier Key Recorder
 
 @MainActor
 final class SettingsToggleRow: NSView {
     let toggle = NSSwitch()
     var onToggle: ((Bool) -> Void)?
-    private var leadingImageView: NSImageView?
 
     init(
         title: String,
         subtitle: String? = nil,
         symbolName: String? = nil,
-        leadingImage: NSImage? = nil,
         leadingIndent: CGFloat = 0,
-        infoPopoverText: String? = nil,
         modifier: GestureModifierMask? = nil,
-        onModifierChange: ((GestureModifierMask) -> Void)? = nil
+        onModifierChange: ((GestureModifierMask) -> Void)? = nil,
+        trailingAccessory: NSView? = nil
     ) {
         super.init(frame: .zero)
         let row = NSStackView()
@@ -400,15 +270,7 @@ final class SettingsToggleRow: NSView {
         row.translatesAutoresizingMaskIntoConstraints = false
         addSubview(row)
 
-        if let leadingImage {
-            let iv = NSImageView(image: leadingImage)
-            iv.imageScaling = .scaleProportionallyDown
-            iv.translatesAutoresizingMaskIntoConstraints = false
-            iv.widthAnchor.constraint(equalToConstant: 28).isActive = true
-            iv.heightAnchor.constraint(equalToConstant: 20).isActive = true
-            self.leadingImageView = iv
-            row.addArrangedSubview(iv)
-        } else if let symbolName {
+        if let symbolName {
             let icon = NSImageView()
             icon.image = NSImage(systemSymbolName: symbolName, accessibilityDescription: nil)
             icon.contentTintColor = leadingIndent > 0 ? .tertiaryLabelColor : .secondaryLabelColor
@@ -449,9 +311,8 @@ final class SettingsToggleRow: NSView {
         spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
         row.addArrangedSubview(spacer)
 
-        if let infoPopoverText {
-            let infoBtn = InfoHoverPopoverButton(infoText: infoPopoverText)
-            row.addArrangedSubview(infoBtn)
+        if let trailingAccessory {
+            row.addArrangedSubview(trailingAccessory)
         }
 
         toggle.controlSize = .small
@@ -475,12 +336,102 @@ final class SettingsToggleRow: NSView {
         set { toggle.state = newValue ? .on : .off }
     }
 
-    func setLeadingImage(_ image: NSImage) {
-        leadingImageView?.image = image
-    }
-
     @objc private func switched() {
         onToggle?(toggle.state == .on)
+    }
+}
+
+// MARK: - Compact Inline Shortcut Pill (⌘ Keycap When Unbound, Auto-Sized Chord When Bound)
+
+@MainActor
+final class InlineShortcutPill: NSView {
+    let recorder = ShortcutRecorderField(frame: .zero)
+    private var widthConstraint: NSLayoutConstraint!
+    private let emptyToolTip: String
+    private let boundToolTip: String
+
+    init(
+        shortcut: KeyShortcut?,
+        emptyToolTip: String = "Add keyboard shortcut",
+        boundToolTip: String = "Click to change shortcut. Right-click to clear.",
+        onCommit: @escaping (KeyShortcut?) -> KeyShortcut?
+    ) {
+        self.emptyToolTip = emptyToolTip
+        self.boundToolTip = boundToolTip
+        super.init(frame: .zero)
+        translatesAutoresizingMaskIntoConstraints = false
+
+        recorder.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(recorder)
+
+        widthConstraint = widthAnchor.constraint(equalToConstant: ActionWellMetrics.compactWidth)
+        setContentHuggingPriority(.required, for: .horizontal)
+        setContentCompressionResistancePriority(.required, for: .horizontal)
+        recorder.setContentHuggingPriority(.required, for: .horizontal)
+        recorder.setContentCompressionResistancePriority(.required, for: .horizontal)
+        NSLayoutConstraint.activate([
+            widthConstraint,
+            heightAnchor.constraint(equalToConstant: ActionWellMetrics.height),
+            recorder.leadingAnchor.constraint(equalTo: leadingAnchor),
+            recorder.trailingAnchor.constraint(equalTo: trailingAnchor),
+            recorder.topAnchor.constraint(equalTo: topAnchor),
+            recorder.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ])
+
+        recorder.compactToolTip = emptyToolTip
+        recorder.boundToolTip = boundToolTip
+        recorder.shortcut = shortcut
+        recorder.onWillRecord = { [weak self] in
+            self?.syncLayout(recording: true, animated: true)
+        }
+        recorder.onCancel = { [weak self] in
+            self?.syncLayout(recording: false, animated: true)
+        }
+        recorder.onCommit = { [weak self] captured in
+            guard let self else { return }
+            let resolved = onCommit(captured)
+            self.recorder.shortcut = resolved
+            self.syncLayout(recording: false, animated: true)
+        }
+
+        syncLayout(recording: false, animated: false)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
+
+    private func syncLayout(recording: Bool, animated: Bool) {
+        let bound = recorder.shortcut != nil
+        let compact = !recording && !bound
+        recorder.isCompact = compact
+
+        let targetWidth: CGFloat
+        if recording {
+            targetWidth = 104
+        } else if let s = recorder.shortcut {
+            // Measure with a real NSTextField so cell padding, keycap attachments, and modifier widths are exact.
+            let font = NSFont.systemFont(ofSize: 12, weight: .medium)
+            let probe = NSTextField(labelWithString: "")
+            probe.attributedStringValue = s.displayAttributedString(font: font, color: .labelColor)
+            let measured = ceil(probe.fittingSize.width)
+            targetWidth = max(64, min(220, measured + 28))
+        } else {
+            targetWidth = ActionWellMetrics.compactWidth
+        }
+
+        recorder.toolTip = recording ? "Press a shortcut, or Esc to cancel" : (bound ? boundToolTip : emptyToolTip)
+
+        if animated {
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = ActionWellMetrics.animationDuration
+                ctx.timingFunction = ActionWellMetrics.animationTiming
+                ctx.allowsImplicitAnimation = true
+                self.widthConstraint.constant = targetWidth
+                self.superview?.layoutSubtreeIfNeeded()
+            }
+        } else {
+            widthConstraint.constant = targetWidth
+        }
     }
 }
 
@@ -726,7 +677,7 @@ final class SettingsSliderRow: NSView {
     private let valueLabel = NSTextField(labelWithString: "")
     var onChange: ((Int) -> Void)?
 
-    init(title: String, min: Double, max: Double, ticks: Int) {
+    init(title: String, min: Double, max: Double, ticks: Int, leadingIndent: CGFloat = 0) {
         super.init(frame: .zero)
         let box = NSStackView()
         box.orientation = .vertical
@@ -741,8 +692,8 @@ final class SettingsSliderRow: NSView {
         topRow.translatesAutoresizingMaskIntoConstraints = false
 
         let titleLbl = NSTextField(labelWithString: title)
-        titleLbl.font = .systemFont(ofSize: 13)
-        titleLbl.textColor = .labelColor
+        titleLbl.font = .systemFont(ofSize: leadingIndent > 0 ? 12.5 : 13)
+        titleLbl.textColor = leadingIndent > 0 ? .secondaryLabelColor : .labelColor
         topRow.addArrangedSubview(titleLbl)
 
         let spacer = NSView()
@@ -770,10 +721,10 @@ final class SettingsSliderRow: NSView {
         box.addArrangedSubview(slider)
 
         NSLayoutConstraint.activate([
-            box.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
+            box.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14 + leadingIndent),
             box.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
-            box.topAnchor.constraint(equalTo: topAnchor, constant: 10),
-            box.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -10),
+            box.topAnchor.constraint(equalTo: topAnchor, constant: leadingIndent > 0 ? 8 : 10),
+            box.bottomAnchor.constraint(equalTo: bottomAnchor, constant: leadingIndent > 0 ? -8 : -10),
             topRow.leadingAnchor.constraint(equalTo: box.leadingAnchor),
             topRow.trailingAnchor.constraint(equalTo: box.trailingAnchor),
             slider.leadingAnchor.constraint(equalTo: box.leadingAnchor),
@@ -1164,6 +1115,7 @@ final class SettingsNumericSliderRow: NSView {
         ticks: Int,
         stops: [Double]? = nil,
         sliderStep: Double? = nil,
+        leadingIndent: CGFloat = 0,
         inputSpec: NumericPillInput.Spec
     ) {
         self.sliderStops = stops
@@ -1184,8 +1136,8 @@ final class SettingsNumericSliderRow: NSView {
         topRow.translatesAutoresizingMaskIntoConstraints = false
 
         let titleLbl = NSTextField(labelWithString: title)
-        titleLbl.font = .systemFont(ofSize: 13)
-        titleLbl.textColor = .labelColor
+        titleLbl.font = .systemFont(ofSize: leadingIndent > 0 ? 12.5 : 13)
+        titleLbl.textColor = leadingIndent > 0 ? .secondaryLabelColor : .labelColor
         topRow.addArrangedSubview(titleLbl)
 
         let spacer = NSView()
@@ -1221,10 +1173,10 @@ final class SettingsNumericSliderRow: NSView {
         box.addArrangedSubview(slider)
 
         NSLayoutConstraint.activate([
-            box.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
+            box.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14 + leadingIndent),
             box.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
-            box.topAnchor.constraint(equalTo: topAnchor, constant: 10),
-            box.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -10),
+            box.topAnchor.constraint(equalTo: topAnchor, constant: leadingIndent > 0 ? 8 : 10),
+            box.bottomAnchor.constraint(equalTo: bottomAnchor, constant: leadingIndent > 0 ? -8 : -10),
             topRow.leadingAnchor.constraint(equalTo: box.leadingAnchor),
             topRow.trailingAnchor.constraint(equalTo: box.trailingAnchor),
             slider.leadingAnchor.constraint(equalTo: box.leadingAnchor),
@@ -1275,7 +1227,12 @@ final class SettingsPopupRow: NSView {
     private let pickerButton = ActionPillButton()
     var onSelectIndex: ((Int) -> Void)?
 
-    init(title: String, items: [String], infoPopoverText: String? = nil) {
+    init(
+        title: String,
+        subtitle: String? = nil,
+        items: [String],
+        leadingIndent: CGFloat = 0
+    ) {
         self.items = items
         super.init(frame: .zero)
         let row = NSStackView()
@@ -1286,18 +1243,30 @@ final class SettingsPopupRow: NSView {
         addSubview(row)
 
         let titleLbl = NSTextField(labelWithString: title)
-        titleLbl.font = .systemFont(ofSize: 13)
-        titleLbl.textColor = .labelColor
-        row.addArrangedSubview(titleLbl)
+        titleLbl.font = .systemFont(ofSize: leadingIndent > 0 ? 12.5 : 13)
+        titleLbl.textColor = leadingIndent > 0 ? .secondaryLabelColor : .labelColor
+
+        if let subtitle {
+            let textCol = NSStackView()
+            textCol.orientation = .vertical
+            textCol.alignment = .leading
+            textCol.spacing = 2
+            textCol.addArrangedSubview(titleLbl)
+
+            let subLbl = NSTextField(wrappingLabelWithString: subtitle)
+            subLbl.font = .systemFont(ofSize: 11, weight: .regular)
+            subLbl.textColor = .secondaryLabelColor
+            subLbl.maximumNumberOfLines = 2
+            textCol.addArrangedSubview(subLbl)
+            textCol.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            row.addArrangedSubview(textCol)
+        } else {
+            row.addArrangedSubview(titleLbl)
+        }
 
         let spacer = NSView()
         spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
         row.addArrangedSubview(spacer)
-
-        if let infoPopoverText {
-            let infoBtn = InfoHoverPopoverButton(infoText: infoPopoverText)
-            row.addArrangedSubview(infoBtn)
-        }
 
         if let first = items.first {
             pickerButton.setText(first)
@@ -1306,10 +1275,10 @@ final class SettingsPopupRow: NSView {
         row.addArrangedSubview(pickerButton)
 
         NSLayoutConstraint.activate([
-            row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
+            row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14 + leadingIndent),
             row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
-            row.topAnchor.constraint(equalTo: topAnchor, constant: 9),
-            row.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -9),
+            row.topAnchor.constraint(equalTo: topAnchor, constant: leadingIndent > 0 ? 8 : 9),
+            row.bottomAnchor.constraint(equalTo: bottomAnchor, constant: leadingIndent > 0 ? -8 : -9),
         ])
     }
 
@@ -2074,10 +2043,9 @@ enum SettingsSection: Int, CaseIterable {
     case keyboard
     case trackpad
     case windows
-    case display
     case menuBar
-    case stats
-    case tools
+    case power
+    case utilities
 
     var title: String {
         switch self {
@@ -2085,10 +2053,9 @@ enum SettingsSection: Int, CaseIterable {
         case .keyboard: "Keyboard"
         case .trackpad: "Trackpad"
         case .windows: "Windows"
-        case .display: "Display"
         case .menuBar: "Menu Bar"
-        case .stats: "Stats"
-        case .tools: "Tools"
+        case .power: "Power"
+        case .utilities: "Utilities"
         }
     }
 
@@ -2098,10 +2065,9 @@ enum SettingsSection: Int, CaseIterable {
         case .keyboard: "keyboard.fill"
         case .trackpad: "hand.draw.fill"
         case .windows: "macwindow"
-        case .display: "sun.max.fill"
         case .menuBar: "menubar.rectangle"
-        case .stats: "chart.xyaxis.line"
-        case .tools: "wrench.and.screwdriver.fill"
+        case .power: "bolt.fill"
+        case .utilities: "wrench.and.screwdriver.fill"
         }
     }
 
@@ -2111,10 +2077,9 @@ enum SettingsSection: Int, CaseIterable {
         case .keyboard: NSColor(calibratedRed: 0.04, green: 0.52, blue: 1.00, alpha: 1)
         case .trackpad: NSColor(calibratedRed: 0.37, green: 0.36, blue: 0.90, alpha: 1)
         case .windows: NSColor(calibratedRed: 0.75, green: 0.35, blue: 0.95, alpha: 1)
-        case .display: NSColor(calibratedRed: 1.00, green: 0.62, blue: 0.04, alpha: 1)
         case .menuBar: NSColor(calibratedRed: 0.19, green: 0.82, blue: 0.35, alpha: 1)
-        case .stats: NSColor(calibratedRed: 0.20, green: 0.72, blue: 0.88, alpha: 1)
-        case .tools: NSColor(calibratedRed: 0.96, green: 0.45, blue: 0.28, alpha: 1)
+        case .power: NSColor(calibratedRed: 1.00, green: 0.62, blue: 0.04, alpha: 1)
+        case .utilities: NSColor(calibratedRed: 0.20, green: 0.72, blue: 0.88, alpha: 1)
         }
     }
 }

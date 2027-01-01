@@ -16,6 +16,8 @@ final class ShortcutRecorderField: NSView {
     var onWillRecord: (() -> Void)?
     /// Square ⌘ well when Shortcuts.app is the bound action.
     var isCompact = false { didSet { if isCompact != oldValue { refresh() } } }
+    var compactToolTip: String = "Record a keyboard shortcut" { didSet { refresh() } }
+    var boundToolTip: String? = nil { didSet { refresh() } }
 
     private let session = ShortcutCaptureSession()
     var isRecording: Bool { session.isRecording }
@@ -148,26 +150,40 @@ final class ShortcutRecorderField: NSView {
     private func refresh() {
         relayoutLabel()
         let compact = isCompact && !isRecording
+        let font = label.font ?? .systemFont(ofSize: 12, weight: .medium)
+        let bound = shortcut != nil && !isRecording && !compact
+
         if isRecording {
             let live = KeyShortcut.modifierSymbols(from: session.heldModifiers).joined()
             label.stringValue = live.isEmpty ? "Listening…" : "\(live)…"
             label.textColor = .secondaryLabelColor
         } else if compact {
             label.stringValue = "⌘"
-            label.textColor = .secondaryLabelColor
+            label.textColor = isHovered ? .labelColor : .secondaryLabelColor
         } else if let shortcut {
-            label.stringValue = shortcut.displayString
-            label.textColor = .labelColor
+            let para = NSMutableParagraphStyle()
+            para.alignment = .center
+            let attr = NSMutableAttributedString(
+                attributedString: shortcut.displayAttributedString(
+                    font: font, color: .labelColor, appearance: effectiveAppearance)
+            )
+            attr.addAttribute(
+                .paragraphStyle, value: para, range: NSRange(location: 0, length: attr.length))
+            label.attributedStringValue = attr
         } else {
             label.stringValue = "Record"
-            label.textColor = .secondaryLabelColor
-        }
-        let bound = shortcut != nil && !isRecording && !compact
-        if !isRecording && !bound {
             label.textColor = isHovered ? .labelColor : .secondaryLabelColor
         }
         ActionWellMetrics.paint(self, bound: bound, emphasized: isRecording || bound, hovered: isHovered)
-        toolTip = compact ? "Record a keyboard shortcut" : nil
+        if isRecording {
+            toolTip = "Press a shortcut, or Esc to cancel"
+        } else if compact {
+            toolTip = compactToolTip
+        } else if bound {
+            toolTip = boundToolTip
+        } else {
+            toolTip = nil
+        }
         setAccessibilityLabel(compact ? "Keyboard shortcut" : "Record keyboard shortcut")
     }
 }
