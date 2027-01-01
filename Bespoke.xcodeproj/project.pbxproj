@@ -42,6 +42,7 @@
 		7F77F80983FDCF9EA5AA20C3 /* MenuBarStatsController.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0F1CF39A23F69B977DF7416 /* MenuBarStatsController.swift */; };
 		81794F4FBECC6C40FDA18DF8 /* EdgeSliderLogic.swift in Sources */ = {isa = PBXBuildFile; fileRef = CE099E2C95F0ACFAF63DD6F7 /* EdgeSliderLogic.swift */; };
 		846F0EB23E6996284B0D2DC8 /* LaunchAtLogin.swift in Sources */ = {isa = PBXBuildFile; fileRef = 62CAA24A2844D257314D1C17 /* LaunchAtLogin.swift */; };
+		84B44AC31A817F333DA77FED /* LowBatteryReminderController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6E73D2171DD50167CADFB4AC /* LowBatteryReminderController.swift */; };
 		86FF6D64078E1D1A8BA01E24 /* AppShortcuts.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8DC169D886491A253CE3E51E /* AppShortcuts.swift */; };
 		8DEA04890621CD766C425614 /* ProtectionIndicatorLogic.swift in Sources */ = {isa = PBXBuildFile; fileRef = 57728A2F7D7666FA9BD624A9 /* ProtectionIndicatorLogic.swift */; };
 		8E5708599C18D2614B0AE30D /* ProtectionIndicatorController.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC7181DDDA4F85C79AABE9C1 /* ProtectionIndicatorController.swift */; };
@@ -94,6 +95,7 @@
 		65C2F558A46FE13C8122CA34 /* SettingsStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsStore.swift; sourceTree = "<group>"; };
 		65F696C8D17DB9740B7774FD /* FunctionRowKey.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FunctionRowKey.swift; sourceTree = "<group>"; };
 		6E725A0B46EC764EC980A314 /* SystemToastHUD.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SystemToastHUD.swift; sourceTree = "<group>"; };
+		6E73D2171DD50167CADFB4AC /* LowBatteryReminderController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LowBatteryReminderController.swift; sourceTree = "<group>"; };
 		72D7E5753163FCB0AD56EDFA /* BespokeGlyphs.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BespokeGlyphs.swift; sourceTree = "<group>"; };
 		74026A8F5FAC462F60550A18 /* WindowGestureLogic.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WindowGestureLogic.swift; sourceTree = "<group>"; };
 		795BFABD2DDAAB2831CF59FB /* StatsPopoverViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StatsPopoverViewController.swift; sourceTree = "<group>"; };
@@ -184,6 +186,7 @@
 				7DEFF006569567C832D7AC57 /* KeepAwakeController.swift */,
 				ADB4518DA5C239DE47CDE849 /* KeyShortcut.swift */,
 				62CAA24A2844D257314D1C17 /* LaunchAtLogin.swift */,
+				6E73D2171DD50167CADFB4AC /* LowBatteryReminderController.swift */,
 				C0F1CF39A23F69B977DF7416 /* MenuBarStatsController.swift */,
 				46E7DB6985F692202D36C63D /* MicrophoneMuteController.swift */,
 				DBC2808B40C43D97AEA9AB65 /* MultitouchStream.swift */,
@@ -314,6 +317,7 @@
 				3244A56546C12080BC0AB1AF /* KeepAwakeController.swift in Sources */,
 				2A16C5C225BA6291C577E5FB /* KeyShortcut.swift in Sources */,
 				846F0EB23E6996284B0D2DC8 /* LaunchAtLogin.swift in Sources */,
+				84B44AC31A817F333DA77FED /* LowBatteryReminderController.swift in Sources */,
 				7F77F80983FDCF9EA5AA20C3 /* MenuBarStatsController.swift in Sources */,
 				3FC16F803459C71A952B78B7 /* MicrophoneMuteController.swift in Sources */,
 				F10B405E7C774FD737CDAF7D /* MultitouchStream.swift in Sources */,
@@ -406,7 +410,7 @@
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				MACOSX_DEPLOYMENT_TARGET = 26.0;
-				MARKETING_VERSION = 1.4.9;
+				MARKETING_VERSION = 1.4.10;
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				MTL_FAST_MATH = YES;
 				ONLY_ACTIVE_ARCH = YES;
@@ -540,7 +544,7 @@
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				MACOSX_DEPLOYMENT_TARGET = 26.0;
-				MARKETING_VERSION = 1.4.9;
+				MARKETING_VERSION = 1.4.10;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;
 				PRODUCT_NAME = "$(TARGET_NAME)";

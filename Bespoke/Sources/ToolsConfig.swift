@@ -31,6 +31,10 @@ struct ToolsConfig: Codable, Equatable, Sendable {
     var closedLidMaxCPUTempC: Int = 85
     var closedLidSkipWarning: Bool = false
 
+    // Low Battery Reminders
+    var lowBatteryReminderEnabled: Bool = false
+    var lowBatteryThresholds: [Int] = [20, 10]
+
     var allowDisplaySleep: Bool {
         get { keepAwakeMode == .systemOnly }
         set { keepAwakeMode = newValue ? .systemOnly : .displayAndSystem }
@@ -87,6 +91,8 @@ struct ToolsConfig: Codable, Equatable, Sendable {
         case closedLidMinBatteryPercent
         case closedLidMaxCPUTempC
         case closedLidSkipWarning
+        case lowBatteryReminderEnabled
+        case lowBatteryThresholds
         case cleaningModeShortcut
         case muteMicShortcut
         case showMuteMicMenuBarIcon
@@ -113,6 +119,12 @@ struct ToolsConfig: Codable, Equatable, Sendable {
             try c.decodeIfPresent(Int.self, forKey: .closedLidMaxCPUTempC) ?? 85
         closedLidSkipWarning =
             try c.decodeIfPresent(Bool.self, forKey: .closedLidSkipWarning) ?? false
+        lowBatteryReminderEnabled =
+            try c.decodeIfPresent(Bool.self, forKey: .lowBatteryReminderEnabled) ?? false
+        lowBatteryThresholds =
+            LowBatteryReminderEvaluator.normalizedThresholds(
+                try c.decodeIfPresent([Int].self, forKey: .lowBatteryThresholds) ?? [20, 10]
+            )
         cleaningModeShortcut =
             try c.decodeIfPresent(KeyShortcut.self, forKey: .cleaningModeShortcut)
         muteMicShortcut = try c.decodeIfPresent(KeyShortcut.self, forKey: .muteMicShortcut)

@@ -53,6 +53,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         CleaningModeController.shared.deactivate()
         KeepAwakeController.shared.stop()
+        LowBatteryReminderController.shared.stop()
         MicrophoneMuteController.shared.stop()
         SystemTweaksController.shared.stop()
         DMGInstallerController.shared.stop()
@@ -82,6 +83,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let store else { return }
             let cfg = store.toolsConfig
             KeepAwakeController.shared.applyConfig(cfg)
+            LowBatteryReminderController.shared.applyConfig(cfg)
             MicrophoneMuteController.shared.applyConfig(cfg)
             SystemTweaksController.shared.apply()
             DMGInstallerController.shared.apply()
@@ -99,6 +101,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         KeepAwakeController.shared.start(store: store)
+        LowBatteryReminderController.shared.start(store: store)
         MicrophoneMuteController.shared.start(store: store) { [weak self] in
             self?.showSettings()
         }

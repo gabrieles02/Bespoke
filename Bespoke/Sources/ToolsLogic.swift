@@ -351,3 +351,78 @@ struct ClosedLidSafetyEvaluator: Sendable {
         return nil
     }
 }
+
+// MARK: - Low Battery Reminder Evaluator
+
+/// Pure, timer-free state machine for persistent low-battery reminders.
+/// Driven strictly by kernel `IOPSNotificationCreateRunLoopSource` callbacks.
+struct LowBatteryReminderEvaluator: Sendable {
+    static let presetThresholds: [Int] = [50, 40, 35, 30, 25, 20, 15, 10, 5]
+    static let maxThresholds: Int = 5
+
+    enum Action: Equatable, Sendable {
+        case none
+        case show(threshold: Int, batteryPercent: Int)
+        case updateIfVisible(batteryPercent: Int)
+        case dismissForPowerConnected
+    }
+
+    private(set) var triggeredThresholds: Set<Int> = []
+
+    /// Clamps to 5...50%, deduplicates, sorts high-to-low, and caps to `maxThresholds`.
+    static func normalizedThresholds(_ raw: [Int]) -> [Int] {
+        var unique = Set<Int>()
+        for value in raw {
+            let clamped = max(5, min(50, value))
+            unique.insert(clamped)
+        }
+        let sorted = unique.sorted(by: >)
+        if sorted.isEmpty { return [20, 10] }
+        return Array(sorted.prefix(maxThresholds))
+    }
+
+    mutating func reset() {
+        triggeredThresholds.removeAll()
+    }
+
+    mutating func evaluate(
+        batteryPresent: Bool,
+        batteryPercent: Int,
+        externalConnected: Bool,
+        isCharging: Bool,
+        thresholds: [Int]
+    ) -> Action {
+        guard batteryPresent else {
+            triggeredThresholds.removeAll()
+            return .dismissForPowerConnected
+        }
+
+        let sorted = Self.normalizedThresholds(thresholds)
+
+        // Re-arm thresholds once charge climbs safely past them (prevents re-popping on brief cable bumps).
+        let rearmMargin = (externalConnected || isCharging) ? 1 : 3
+        triggeredThresholds = triggeredThresholds.filter { threshold in
+            batteryPercent < threshold + rearmMargin
+        }
+
+        if externalConnected || isCharging {
+            return .dismissForPowerConnected
+        }
+
+        // Find the lowest (most urgent) threshold currently reached or crossed.
+        guard let mostUrgent = sorted.filter({ batteryPercent <= $0 }).min() else {
+            return .none
+        }
+
+        if !triggeredThresholds.contains(mostUrgent) {
+            // Mark this and any higher thresholds as already satisfied in this discharge cycle
+            // so launching/enabling below multiple thresholds only triggers the most relevant one.
+            for t in sorted where t >= mostUrgent {
+                triggeredThresholds.insert(t)
+            }
+            return .show(threshold: mostUrgent, batteryPercent: batteryPercent)
+        }
+
+        return .updateIfVisible(batteryPercent: batteryPercent)
+    }
+}

@@ -1759,5 +1759,88 @@ struct EdgeCases {
         expect(
             !SettingsStore().windowGestureConfig.missionControlGesturesEnabled,
             "O18f missionControlGesturesEnabled persists cleanly across relaunch")
+
+        // O19: Persistent Low Battery Reminder evaluator & config persistence
+        expect(
+            LowBatteryReminderEvaluator.normalizedThresholds([10, 30, 20, 20, 99, 1]) == [50, 30, 20, 10, 5]
+                && LowBatteryReminderEvaluator.normalizedThresholds([]) == [20, 10],
+            "O19a normalizedThresholds clamps 5...50%, deduplicates, sorts descending, and caps at 5")
+
+        var batEval = LowBatteryReminderEvaluator()
+        let thresholds = [30, 20, 10]
+        expect(
+            batEval.evaluate(
+                batteryPresent: true, batteryPercent: 35,
+                externalConnected: false, isCharging: false, thresholds: thresholds) == .none,
+            "O19b stays silent while battery is above all thresholds")
+        expect(
+            batEval.evaluate(
+                batteryPresent: true, batteryPercent: 30,
+                externalConnected: false, isCharging: false, thresholds: thresholds)
+                == .show(threshold: 30, batteryPercent: 30)
+                && batEval.evaluate(
+                    batteryPresent: true, batteryPercent: 28,
+                    externalConnected: false, isCharging: false, thresholds: thresholds)
+                    == .updateIfVisible(batteryPercent: 28)
+                && batEval.evaluate(
+                    batteryPresent: true, batteryPercent: 20,
+                    externalConnected: false, isCharging: false, thresholds: thresholds)
+                    == .show(threshold: 20, batteryPercent: 20)
+                && batEval.evaluate(
+                    batteryPresent: true, batteryPercent: 10,
+                    externalConnected: false, isCharging: false, thresholds: thresholds)
+                    == .show(threshold: 10, batteryPercent: 10),
+            "O19c fires each user threshold once on crossing and updates live % in between")
+
+        // Plugging in auto-dismisses; brief cable bump at 9% does not re-pop 10%, charging past 22% re-arms 20% and 10%
+        expect(
+            batEval.evaluate(
+                batteryPresent: true, batteryPercent: 9,
+                externalConnected: true, isCharging: true, thresholds: thresholds)
+                == .dismissForPowerConnected
+                && batEval.evaluate(
+                    batteryPresent: true, batteryPercent: 9,
+                    externalConnected: false, isCharging: false, thresholds: thresholds)
+                    == .updateIfVisible(batteryPercent: 9)
+                && batEval.evaluate(
+                    batteryPresent: true, batteryPercent: 22,
+                    externalConnected: true, isCharging: true, thresholds: thresholds)
+                    == .dismissForPowerConnected
+                && batEval.evaluate(
+                    batteryPresent: true, batteryPercent: 20,
+                    externalConnected: false, isCharging: false, thresholds: thresholds)
+                    == .show(threshold: 20, batteryPercent: 20),
+            "O19d auto-dismisses on power, avoids cable-bump re-pop, and re-arms after charging past threshold")
+
+        // Launching/enabling already below multiple thresholds triggers only the most urgent one once
+        var lateEval = LowBatteryReminderEvaluator()
+        expect(
+            lateEval.evaluate(
+                batteryPresent: true, batteryPercent: 18,
+                externalConnected: false, isCharging: false, thresholds: thresholds)
+                == .show(threshold: 20, batteryPercent: 18)
+                && lateEval.evaluate(
+                    batteryPresent: true, batteryPercent: 17,
+                    externalConnected: false, isCharging: false, thresholds: thresholds)
+                    == .updateIfVisible(batteryPercent: 17)
+                && lateEval.evaluate(
+                    batteryPresent: false, batteryPercent: 100,
+                    externalConnected: true, isCharging: false, thresholds: thresholds)
+                    == .dismissForPowerConnected,
+            "O19e launching below multiple thresholds fires only the nearest threshold and ignores desktops")
+
+        resetDefaults()
+        let batStore = SettingsStore()
+        expect(!batStore.toolsConfig.lowBatteryReminderEnabled && batStore.toolsConfig.lowBatteryThresholds == [20, 10],
+            "O19f lowBatteryReminder defaults off (zero idle work) with [20, 10] thresholds")
+        var nextBatTools = batStore.toolsConfig
+        nextBatTools.lowBatteryReminderEnabled = true
+        nextBatTools.lowBatteryThresholds = [15, 30]
+        batStore.setToolsConfig(nextBatTools)
+        let reloadedBatTools = SettingsStore().toolsConfig
+        expect(
+            reloadedBatTools.lowBatteryReminderEnabled
+                && reloadedBatTools.lowBatteryThresholds == [30, 15],
+            "O19g lowBatteryReminderEnabled and normalized thresholds persist across relaunch")
     }
 }

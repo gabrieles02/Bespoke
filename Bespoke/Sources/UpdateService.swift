@@ -79,7 +79,7 @@ final class UpdateService {
     private var observers: [UUID: () -> Void] = [:]
 
     var currentVersion: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.4.9"
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.4.10"
     }
 
     var feedbackURL: URL {
@@ -379,6 +379,18 @@ final class UpdateService {
 
     /// Bundled release notes shown immediately offline or before the first GitHub fetch completes.
     static let bundledFallbackReleases: [ReleaseNote] = [
+        ReleaseNote(
+            tagName: "v1.4.10",
+            version: "1.4.10",
+            title: "Bespoke 1.4.10",
+            publishedDate: nil,
+            body: """
+            ## New
+            - Added persistent low-battery reminders that stay on screen until dismissed or plugged in, with customizable percentage thresholds
+            """,
+            htmlURL: "https://github.com/\(repoOwner)/\(repoName)/releases/tag/v1.4.10",
+            downloadURL: nil
+        ),
         ReleaseNote(
             tagName: "v1.4.9",
             version: "1.4.9",

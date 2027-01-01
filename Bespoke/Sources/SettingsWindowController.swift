@@ -539,7 +539,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         glyph.imageScaling = .scaleProportionallyDown
         glyph.translatesAutoresizingMaskIntoConstraints = false
 
-        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.4.9"
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.4.10"
         let nameLbl = NSTextField(labelWithString: "Bespoke")
         nameLbl.font = .systemFont(ofSize: 13, weight: .medium)
         nameLbl.textColor = .labelColor
@@ -1798,7 +1798,48 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         )
         addCard(awakeCard, to: page)
 
-        // 2. Cleaning Mode
+        // 2. Battery Reminders
+        addSectionHeader("Battery reminders", to: page)
+        let batteryCard = SettingsCard()
+
+        let lowBatteryToggle = SettingsToggleRow(
+            title: "Low battery alert",
+            subtitle: "Stays on screen until you dismiss it or plug in.",
+            symbolName: "battery.25percent"
+        )
+        lowBatteryToggle.isOn = tools.lowBatteryReminderEnabled
+
+        let thresholdsRow = BatteryThresholdsRow(
+            thresholds: tools.lowBatteryThresholds,
+            onChange: { [weak self] updated in
+                guard let self else { return }
+                var next = self.store.toolsConfig
+                next.lowBatteryThresholds = updated
+                self.store.setToolsConfig(next)
+            }
+        )
+
+        lowBatteryToggle.onToggle = { [weak self, weak batteryCard, weak thresholdsRow, weak page] on in
+            guard let self else { return }
+            var next = self.store.toolsConfig
+            next.lowBatteryReminderEnabled = on
+            self.store.setToolsConfig(next)
+            guard let batteryCard, let thresholdsRow else { return }
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.16
+                ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                ctx.allowsImplicitAnimation = true
+                batteryCard.setRow(thresholdsRow, hidden: !on)
+                page?.layoutSubtreeIfNeeded()
+            }
+        }
+
+        batteryCard.addRow(lowBatteryToggle)
+        batteryCard.addRow(thresholdsRow)
+        batteryCard.setRow(thresholdsRow, hidden: !tools.lowBatteryReminderEnabled)
+        addCard(batteryCard, to: page)
+
+        // 3. Cleaning Mode
         addSectionHeader("Cleaning mode", to: page)
         let cleanCard = SettingsCard()
         cleanCard.addRow(
@@ -2515,5 +2556,202 @@ private final class ProtectionClientCellView: NSTableCellView {
 
     @objc private func switchChanged() {
         onToggle?(toggleSwitch.state == .on)
+    }
+}
+
+// MARK: - Low Battery Reminder Thresholds Row
+
+@MainActor
+private final class BatteryThresholdsRow: NSView {
+    private var thresholds: [Int]
+    private let onChange: ([Int]) -> Void
+
+    private let chipsStack = NSStackView()
+    private let addButton = NSPopUpButton(frame: .zero, pullsDown: true)
+
+    init(
+        thresholds: [Int],
+        onChange: @escaping ([Int]) -> Void
+    ) {
+        self.thresholds = LowBatteryReminderEvaluator.normalizedThresholds(thresholds)
+        self.onChange = onChange
+        super.init(frame: .zero)
+
+        let titleLabel = NSTextField(labelWithString: "Remind at")
+        titleLabel.font = .systemFont(ofSize: 13)
+        titleLabel.textColor = .labelColor
+        titleLabel.setContentHuggingPriority(.required, for: .horizontal)
+        titleLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+
+        chipsStack.orientation = .horizontal
+        chipsStack.alignment = .centerY
+        chipsStack.spacing = 6
+        chipsStack.translatesAutoresizingMaskIntoConstraints = false
+
+        addButton.bezelStyle = .rounded
+        addButton.controlSize = .small
+        addButton.font = .systemFont(ofSize: 11.5, weight: .medium)
+        addButton.target = self
+        addButton.action = #selector(addPresetSelected(_:))
+        addButton.translatesAutoresizingMaskIntoConstraints = false
+        addButton.setContentHuggingPriority(.required, for: .horizontal)
+
+        let spacer = NSView()
+        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+
+        let row = NSStackView(views: [titleLabel, spacer, chipsStack, addButton])
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        row.spacing = 8
+        row.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(row)
+
+        NSLayoutConstraint.activate([
+            heightAnchor.constraint(greaterThanOrEqualToConstant: 44),
+            row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
+            row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
+            row.topAnchor.constraint(equalTo: topAnchor, constant: 8),
+            row.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -8),
+        ])
+
+        rebuildControls()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
+
+    private func rebuildControls() {
+        for view in chipsStack.arrangedSubviews {
+            chipsStack.removeArrangedSubview(view)
+            view.removeFromSuperview()
+        }
+
+        let canRemove = thresholds.count > 1
+        for pct in thresholds {
+            let chip = ThresholdChipButton(percent: pct, removable: canRemove) { [weak self] in
+                self?.removeThreshold(pct)
+            }
+            chipsStack.addArrangedSubview(chip)
+        }
+
+        addButton.removeAllItems()
+        let available = LowBatteryReminderEvaluator.presetThresholds.filter {
+            !thresholds.contains($0)
+        }
+        let canAdd = thresholds.count < LowBatteryReminderEvaluator.maxThresholds && !available.isEmpty
+        addButton.isHidden = !canAdd
+        if canAdd {
+            addButton.addItem(withTitle: "+")
+            for pct in available {
+                addButton.addItem(withTitle: "\(pct)%")
+                addButton.lastItem?.tag = pct
+            }
+        }
+    }
+
+    private func removeThreshold(_ pct: Int) {
+        guard thresholds.count > 1 else { return }
+        thresholds = LowBatteryReminderEvaluator.normalizedThresholds(
+            thresholds.filter { $0 != pct })
+        rebuildControls()
+        onChange(thresholds)
+    }
+
+    @objc private func addPresetSelected(_ sender: NSPopUpButton) {
+        guard let item = sender.selectedItem, item.tag > 0 else { return }
+        var next = thresholds
+        next.append(item.tag)
+        thresholds = LowBatteryReminderEvaluator.normalizedThresholds(next)
+        rebuildControls()
+        onChange(thresholds)
+    }
+}
+
+@MainActor
+private final class ThresholdChipButton: NSView {
+    private let removable: Bool
+    private let onRemove: () -> Void
+    private var isHovered = false
+    private let label = NSTextField(labelWithString: "")
+
+    init(percent: Int, removable: Bool, onRemove: @escaping () -> Void) {
+        self.removable = removable
+        self.onRemove = onRemove
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.cornerRadius = 11
+        layer?.cornerCurve = .continuous
+        layer?.borderWidth = 0.75
+
+        label.stringValue = removable ? "\(percent)% ×" : "\(percent)%"
+        label.font = .monospacedDigitSystemFont(ofSize: 11.5, weight: .medium)
+        label.textColor = .labelColor
+        label.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(label)
+
+        NSLayoutConstraint.activate([
+            heightAnchor.constraint(equalToConstant: 22),
+            label.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
+            label.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
+            label.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
+        if removable {
+            toolTip = "Remove \(percent)% reminder"
+        }
+        refreshAppearance()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { nil }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        for area in trackingAreas { removeTrackingArea(area) }
+        guard removable else { return }
+        addTrackingArea(
+            NSTrackingArea(
+                rect: bounds,
+                options: [.mouseEnteredAndExited, .activeInActiveApp, .inVisibleRect],
+                owner: self,
+                userInfo: nil
+            ))
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        guard removable else { return }
+        isHovered = true
+        refreshAppearance()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        isHovered = false
+        refreshAppearance()
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard removable else { return }
+        if bounds.contains(convert(event.locationInWindow, from: nil)) {
+            onRemove()
+        }
+    }
+
+    override func resetCursorRects() {
+        if removable {
+            addCursorRect(bounds, cursor: .pointingHand)
+        }
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        refreshAppearance()
+    }
+
+    private func refreshAppearance() {
+        let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let base: NSColor = isDark ? .white : .black
+        let bgAlpha: CGFloat = isHovered ? 0.16 : 0.08
+        let borderAlpha: CGFloat = isHovered ? 0.24 : 0.12
+        layer?.backgroundColor = base.withAlphaComponent(bgAlpha).cgColor
+        layer?.borderColor = base.withAlphaComponent(borderAlpha).cgColor
     }
 }
